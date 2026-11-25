@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { fetchSymbols, type SymbolInfo } from "@/lib/binance";
 import { fmtCompact } from "@/lib/format";
 import { IconSearch, IconX } from "./Icons";
@@ -66,8 +67,8 @@ export default function SymbolSearch({ title, initialQuery, onSelect, onClose }:
     } else if (e.key === "Enter" && results[active]) onSelect(results[active].symbol);
   };
 
-  return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
+  const ui = (
+    <div className="modal-backdrop" onMouseDown={onClose} data-testid="symbol-search">
       <div className="modal glass" onMouseDown={(e) => e.stopPropagation()} onKeyDown={onKey} role="dialog" aria-label={title}>
         <div className="modal-head">
           <h2>{title}</h2>
@@ -128,4 +129,7 @@ export default function SymbolSearch({ title, initialQuery, onSelect, onClose }:
       </div>
     </div>
   );
+
+  if (typeof document === "undefined") return null;
+  return createPortal(ui, document.body);
 }

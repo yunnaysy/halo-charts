@@ -693,10 +693,28 @@ export default function ChartView(props: Props) {
       trendRef.current?.update({ preview: null });
     }
     const P = propsRef.current;
-    if (tool === "hline") P.onHint("Click the chart to place a horizontal line");
-    else if (tool === "alert") P.onHint("Click a price level to set an alert");
-    else if (tool === "trend") P.onHint("Click the first point of the trend line");
+    if (tool === "hline") P.onHint("Tap the chart to place a horizontal line");
+    else if (tool === "alert") P.onHint("Tap a price level to set an alert");
+    else if (tool === "trend") P.onHint("Tap the first point of the trend line");
     else P.onHint(null);
+
+    /* Disable drag/pan while a drawing tool is active so a tap places the line. */
+    const chart = chartRef.current;
+    if (chart) {
+      const drawing = tool !== "cursor";
+      chart.applyOptions({
+        handleScroll: {
+          mouseWheel: true,
+          pressedMouseMove: !drawing,
+          horzTouchDrag: !drawing,
+          vertTouchDrag: !drawing,
+        },
+        handleScale: {
+          axisPressedMouseMove: !drawing,
+          pinch: true,
+        },
+      });
+    }
   }, [tool]);
 
   /* ---------------- render ---------------- */
@@ -707,8 +725,8 @@ export default function ChartView(props: Props) {
   const topOf = (k: string) => paneTops.find((p) => p.key === k)?.top;
 
   return (
-    <div className={`chart-wrap ${tool !== "cursor" ? "is-drawing" : ""}`}>
-      <div ref={containerRef} className="chart-canvas" />
+    <div className={`chart-wrap ${tool !== "cursor" ? "is-drawing" : ""}`} data-testid="chart-wrap">
+      <div ref={containerRef} className="chart-canvas" data-testid="chart-canvas" />
       <div className="legend" style={{ top: (topOf("main") ?? 0) + 10 }}>
         <div className="legend-row">
           <span className="legend-sym">{symbol}</span>

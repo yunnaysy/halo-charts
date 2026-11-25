@@ -100,7 +100,11 @@ export default function TradingApp() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [immersive, setImmersive] = useState(false);
   const [portalReady, setPortalReady] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(true);
+  const [fsSheet, setFsSheet] = useState(false);
+  const [sheetDy, setSheetDy] = useState(0);
   const [alertDraft, setAlertDraft] = useState("");
+  const sheetStartY = useRef<number | null>(null);
 
   const appRef = useRef<HTMLDivElement>(null);
   const immersiveRef = useRef(false);
@@ -346,6 +350,8 @@ export default function TradingApp() {
   const exitImmersive = useCallback(async () => {
     skipImmersivePop.current = true;
     setImmersive(false);
+    setFsSheet(false);
+    setSheetDy(0);
     tryUnlockOrientation();
     await exitAppFullscreen();
     const st = history.state as { haloImmersive?: boolean } | null;
@@ -382,6 +388,7 @@ export default function TradingApp() {
       return;
     }
     setSideOpen(false);
+    setToolsOpen(true);
     setImmersive(true);
     const el = appRef.current;
     if (el && canRequestFullscreen(el)) await requestAppFullscreen(el);
@@ -413,6 +420,10 @@ export default function TradingApp() {
         return;
       }
       if (e.key === "Escape") {
+        if (fsSheet) {
+          setFsSheet(false);
+          return;
+        }
         if (tool !== "cursor" || indMenu) {
           setTool("cursor");
           setIndMenu(false);
@@ -442,7 +453,7 @@ export default function TradingApp() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [search, tool, indMenu, maximized, immersive, toggleFullscreen, toggleMaximize, exitImmersive]);
+  }, [search, tool, indMenu, fsSheet, maximized, immersive, toggleFullscreen, toggleMaximize, exitImmersive]);
 
   const ticker = tickers[symbol];
   const { base, quote } = splitPair(symbol);
@@ -623,9 +634,14 @@ export default function TradingApp() {
             </div>
           </div>
           <div className="chart-body">
-            {immersive && (
+            {phoneFs && (
               <div className="fs-dock">
-                <button className="symbol-btn" onClick={() => setSearch({ mode: "symbol", query: "" })} title="Search symbol">
+                <button
+                  className="symbol-btn"
+                  onClick={() => setSearch({ mode: "symbol", query: "" })}
+                  title="Search symbol"
+                  data-testid="fs-symbol"
+                >
                   <span className="coin sm">{base.slice(0, 1)}</span>
                   <b>{base}</b>
                   <small>{quote}</small>
@@ -643,6 +659,17 @@ export default function TradingApp() {
                     </button>
                   ))}
                 </div>
+                <button
+                  type="button"
+                  className={`fs-dock-ind${fsSheet ? " on" : ""}`}
+                  onClick={() => setFsSheet((v) => !v)}
+                  aria-label="Indicators and alerts"
+                  title="Indicators and alerts"
+                  data-testid="fs-indicators"
+                >
+                  <IconFx width={16} height={16} />
+                  <span className="count">{activeIndCount}</span>
+                </button>
               </div>
             )}
             {ready && (
@@ -787,6 +814,156 @@ export default function TradingApp() {
             {phoneFs ? <IconFullscreenExit /> : <IconFullscreen />}
             <span className="fs-fab-label">{phoneFs ? "Exit" : "Fullscreen"}</span>
           </button>,
+          document.body,
+        )}
+
+      {portalReady &&
+        phoneFs &&
+        createPortal(
+          <div
+            className={`fs-tools${toolsOpen ? " open" : " collapsed"}`}
+            data-testid="fs-tools"
+            data-has-drawings={drawings.hlines.length || drawings.trends.length ? "true" : "false"}
+          >
+            <button
+              type="button"
+              className="fs-tools-toggle"
+              onClick={() => setToolsOpen((v) => !v)}
+              aria-label={toolsOpen ? "Collapse drawing tools" : "Drawing tools"}
+              title={toolsOpen ? "Collapse tools" : "Drawing tools"}
+              data-testid="fs-tools-toggle"
+            >
+              {toolsOpen ? <IconChevron /> : tools.find((x) => x.id === tool)?.icon ?? <IconCursor />}
+            </button>
+            {toolsOpen && (
+              <div className="fs-tools-list">
+                {tools.map((x) => (
+                  <button
+                    key={x.id}
+                    type="button"
+                    className={tool === x.id ? "on" : ""}
+                    onClick={() => setTool((cur) => (cur === x.id && x.id !== "cursor" ? "cursor" : x.id))}
+                    aria-label={x.label}
+                    title={x.label}
+                    aria-pressed={tool === x.id}
+                    data-testid={`fs-tool-${x.id}`}
+                  >
+                    {x.icon}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={clearDrawings}
+                  aria-label="Clear drawings"
+                  title="Clear drawings"
+                  disabled={!drawings.hlines.length && !drawings.trends.length}
+                  data-testid="fs-clear"
+                >
+                  <IconTrash />
+                </button>
+              </div>
+            )}
+          </div>,
+          document.body,
+        )}
+
+      {portalReady &&
+        fsSheet &&
+        createPortal(
+          <div
+            className="sheet-backdrop"
+            onClick={() => {
+              setFsSheet(false);
+              setSheetDy(0);
+            }}
+            data-testid="fs-sheet-scrim"
+          >
+            <div
+              className="fs-sheet"
+              role="dialog"
+              aria-label="Indicators and alerts"
+              data-testid="fs-indicators-sheet"
+              style={sheetDy ? { transform: `translateY(${sheetDy}px)` } : undefined}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div
+                className="fs-sheet-grab"
+                onTouchStart={(e) => {
+                  sheetStartY.current = e.touches[0].clientY;
+                  setSheetDy(0);
+                }}
+                onTouchMove={(e) => {
+                  if (sheetStartY.current == null) return;
+                  setSheetDy(Math.max(0, e.touches[0].clientY - sheetStartY.current));
+                }}
+                onTouchEnd={() => {
+                  if (sheetDy > 80) setFsSheet(false);
+                  setSheetDy(0);
+                  sheetStartY.current = null;
+                }}
+              >
+                <div className="fs-sheet-handle" />
+                <div className="fs-sheet-head">
+                  <h3>Indicators & alerts</h3>
+                  <button type="button" className="icon-btn" onClick={() => setFsSheet(false)} aria-label="Close" data-testid="fs-sheet-close">
+                    <IconX />
+                  </button>
+                </div>
+              </div>
+              <div className="fs-sheet-body">
+                <Toggle label="Volume" on={indicators.volume} onClick={() => toggleInd("volume")} color="#9CA3AF" />
+                <Toggle label="Moving Average" on={indicators.ma} onClick={() => toggleInd("ma")} color={COLORS.ma}>
+                  <PeriodInput value={indicators.maPeriod} onChange={(v) => setIndicators((i) => ({ ...i, maPeriod: v }))} />
+                </Toggle>
+                <Toggle label="Exponential MA" on={indicators.ema} onClick={() => toggleInd("ema")} color={COLORS.ema}>
+                  <PeriodInput value={indicators.emaPeriod} onChange={(v) => setIndicators((i) => ({ ...i, emaPeriod: v }))} />
+                </Toggle>
+                <Toggle label="RSI 14" on={indicators.rsi} onClick={() => toggleInd("rsi")} color={COLORS.rsi} />
+                <Toggle label="MACD 12 26 9" on={indicators.macd} onClick={() => toggleInd("macd")} color={COLORS.macd} />
+
+                <div className="fs-sheet-alerts-head">
+                  <h4>Price alerts</h4>
+                  <span className="muted">{alerts.length} active</span>
+                </div>
+                <form
+                  className="alert-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const v = parseFloat(alertDraft.replace(/,/g, ""));
+                    if (isFinite(v) && v > 0) {
+                      createAlert(v);
+                      setAlertDraft("");
+                    }
+                  }}
+                >
+                  <input
+                    inputMode="decimal"
+                    placeholder={`${base} price, e.g. ${fmtPrice(ticker?.last)}`}
+                    value={alertDraft}
+                    onChange={(e) => setAlertDraft(e.target.value)}
+                    aria-label="Alert price"
+                  />
+                  <button type="submit" className="cta">
+                    Add
+                  </button>
+                </form>
+                <div className="alerts">
+                  {[...symbolAlerts, ...otherAlerts].map((a) => (
+                    <div key={a.id} className="alert-row">
+                      <IconBell width={15} height={15} />
+                      <span>
+                        <b>{a.symbol}</b> {a.direction === "above" ? "≥" : "≤"} {fmtPrice(a.price)}
+                      </span>
+                      <button onClick={() => setAlerts((x) => x.filter((y) => y.id !== a.id))} aria-label="Delete alert">
+                        <IconX width={13} height={13} />
+                      </button>
+                    </div>
+                  ))}
+                  {!alerts.length && <div className="empty small">No alerts. Use the bell tool or the field above.</div>}
+                </div>
+              </div>
+            </div>
+          </div>,
           document.body,
         )}
 
