@@ -54,6 +54,24 @@ export const IconX = (p: SVGProps<SVGSVGElement>) => (
 export const IconChevron = (p: SVGProps<SVGSVGElement>) => (
   <svg {...base(p)}><path d="m6 9 6 6 6-6" /></svg>
 );
+export const IconMaximize = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}>
+    <rect x="3" y="5" width="18" height="14" rx="2" />
+    <path d="M15 5v14M11 9l-3 3 3 3M8 12h5" />
+  </svg>
+);
+export const IconRestore = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}>
+    <rect x="3" y="5" width="18" height="14" rx="2" />
+    <path d="M15 5v14M17 9l3 3-3 3" />
+  </svg>
+);
+export const IconFullscreen = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5" /></svg>
+);
+export const IconFullscreenExit = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}><path d="M3 8h5V3M21 8h-5V3M3 16h5v5M21 16h-5v5" /></svg>
+);
 export const Logo = (p: SVGProps<SVGSVGElement>) => (
   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" {...p}>
     <rect x="3" y="9" width="4" height="9" rx="1.5" fill="currentColor" opacity=".35" />

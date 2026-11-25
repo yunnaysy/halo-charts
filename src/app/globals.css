@@ -940,6 +940,73 @@ kbd {
   }
 }
 
+
+/* ===== maximize / fullscreen ===== */
+.app.chart-expanded {
+  padding: 8px 10px 10px;
+  gap: 8px;
+}
+.app.chart-expanded .body {
+  grid-template-columns: minmax(0, 1fr);
+}
+.app.chart-expanded .side,
+.app.chart-expanded .side-scrim {
+  display: none;
+}
+.app.chart-expanded .side-toggle {
+  display: none;
+}
+.app.chart-expanded .nav {
+  min-height: 46px;
+  padding: 4px 6px 4px 12px;
+}
+.app.chart-expanded .quick-ind {
+  display: none;
+}
+.app.chart-expanded .chart-head {
+  padding: 10px 16px 6px;
+}
+.app.chart-expanded .price {
+  font-size: 24px;
+}
+.app.chart-expanded .chart-body {
+  margin: 0 6px 6px;
+}
+.app.chart-expanded .chart-card {
+  border-radius: 22px;
+}
+
+.app:fullscreen,
+.app:-webkit-full-screen {
+  width: 100%;
+  height: 100%;
+  background:
+    radial-gradient(1200px 600px at 85% -10%, rgba(28, 25, 23, 0.045), transparent 60%),
+    radial-gradient(900px 500px at -10% 110%, rgba(28, 25, 23, 0.04), transparent 60%),
+    var(--canvas);
+}
+[data-theme="dark"] .app:fullscreen,
+[data-theme="dark"] .app:-webkit-full-screen {
+  background:
+    radial-gradient(1200px 600px at 85% -10%, rgba(255, 255, 255, 0.05), transparent 60%),
+    radial-gradient(900px 500px at -10% 110%, rgba(255, 255, 255, 0.035), transparent 60%),
+    var(--canvas);
+}
+.app:fullscreen::backdrop,
+.app:-webkit-full-screen::backdrop {
+  background: var(--canvas);
+}
+
+@media (max-width: 760px) {
+  .app.chart-expanded {
+    padding: 6px;
+    gap: 6px;
+  }
+  .app.chart-expanded .nav {
+    border-radius: 22px;
+  }
+}
+
 /* ===== responsive ===== */
 @media (max-width: 1360px) {
   .quick-ind {

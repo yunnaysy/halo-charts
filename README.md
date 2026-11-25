@@ -30,6 +30,7 @@ Deploy: push to any Git host and import into Vercel (zero config; the page is fu
 | Theme | Light (default: pure white, charcoal `#1C1917`, frosted glass, floating pill nav, 24–28px radii) and dark |
 | State | Symbol/TF in the URL (`?symbol=ETHUSDT&tf=4h`), everything else in `localStorage` |
 | Mobile | Wrapping pill nav, full-width timeframe bar, watchlist as a bottom sheet |
+| Layout | Maximize hides the watchlist and tightens the header so the chart gets the space; Fullscreen uses the browser Fullscreen API (layout expand is the fallback) |
 
 ### Keyboard shortcuts
 
@@ -38,7 +39,9 @@ Deploy: push to any Git host and import into Vercel (zero config; the page is fu
 | `1`–`6` | 1m / 5m / 15m / 1H / 4H / 1D |
 | any letter or `/` | open symbol search (type-to-search like TradingView) |
 | `Alt+T` / `Alt+H` / `Alt+A` | trend line / horizontal line / price alert tool |
-| `Esc` | cancel the tool or close the menu |
+| `Alt+M` | maximize / restore chart layout |
+| `Alt+F` | enter or exit browser fullscreen |
+| `Esc` | cancel the tool, close the menu, or exit fullscreen / maximize |
 
 ## Project layout
 

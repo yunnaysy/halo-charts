@@ -8,11 +8,15 @@ import {
   IconChevron,
   IconCompare,
   IconCursor,
+  IconFullscreen,
+  IconFullscreenExit,
   IconFx,
   IconHLine,
   IconList,
+  IconMaximize,
   IconMoon,
   IconPlus,
+  IconRestore,
   IconSearch,
   IconSun,
   IconTrash,
@@ -20,6 +24,13 @@ import {
   IconX,
   Logo,
 } from "./Icons";
+import {
+  canRequestFullscreen,
+  exitAppFullscreen,
+  getFullscreenElement,
+  requestAppFullscreen,
+  subscribeFullscreen,
+} from "@/lib/fullscreen";
 import { fetchTickers, splitPair, subscribe, type Candle, type Interval, type Ticker } from "@/lib/binance";
 import { fmtPct, fmtPrice } from "@/lib/format";
 import { load, save } from "@/lib/storage";
@@ -80,8 +91,12 @@ export default function TradingApp() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [indMenu, setIndMenu] = useState(false);
   const [sideOpen, setSideOpen] = useState(false);
+  const [maximized, setMaximized] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [alertDraft, setAlertDraft] = useState("");
 
+  const appRef = useRef<HTMLDivElement>(null);
+  const maximizedBeforeFs = useRef(false);
   const lastPriceRef = useRef<Record<string, number>>({});
   const alertsRef = useRef(alerts);
   useEffect(() => {
@@ -264,6 +279,47 @@ export default function TradingApp() {
     setSearch(null);
   };
 
+  /* ---------- maximize + fullscreen ---------- */
+  const expanded = maximized || isFullscreen;
+
+  useEffect(() => {
+    return subscribeFullscreen(() => {
+      const on = Boolean(getFullscreenElement());
+      setIsFullscreen(on);
+      if (!on) setMaximized(maximizedBeforeFs.current);
+    });
+  }, []);
+
+  useEffect(() => {
+    let t: number | undefined;
+    const kick = () => window.dispatchEvent(new Event("resize"));
+    const id = requestAnimationFrame(() => {
+      kick();
+      t = window.setTimeout(kick, 80);
+    });
+    return () => {
+      cancelAnimationFrame(id);
+      if (t !== undefined) window.clearTimeout(t);
+    };
+  }, [expanded]);
+
+  const toggleMaximize = useCallback(() => {
+    setMaximized((v) => !v);
+    setSideOpen(false);
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    if (getFullscreenElement()) {
+      await exitAppFullscreen();
+      return;
+    }
+    maximizedBeforeFs.current = maximized;
+    setMaximized(true);
+    setSideOpen(false);
+    const el = appRef.current;
+    if (el && canRequestFullscreen(el)) await requestAppFullscreen(el);
+  }, [maximized]);
+
   /* ---------- keyboard shortcuts ---------- */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -271,6 +327,16 @@ export default function TradingApp() {
       if (search || tgt.closest("input, textarea, select, [contenteditable]")) return;
       if (e.ctrlKey || e.metaKey) return;
       if (e.altKey) {
+        if (e.code === "KeyF") {
+          e.preventDefault();
+          void toggleFullscreen();
+          return;
+        }
+        if (e.code === "KeyM") {
+          e.preventDefault();
+          if (!getFullscreenElement()) toggleMaximize();
+          return;
+        }
         const map: Record<string, Tool> = { KeyH: "hline", KeyT: "trend", KeyA: "alert" };
         if (map[e.code]) {
           e.preventDefault();
@@ -279,8 +345,16 @@ export default function TradingApp() {
         return;
       }
       if (e.key === "Escape") {
-        setTool("cursor");
-        setIndMenu(false);
+        if (tool !== "cursor" || indMenu) {
+          setTool("cursor");
+          setIndMenu(false);
+          return;
+        }
+        if (getFullscreenElement()) {
+          void exitAppFullscreen();
+          return;
+        }
+        if (maximized) setMaximized(false);
         return;
       }
       const tf = INTERVALS.find((i) => i.key === e.key);
@@ -300,7 +374,7 @@ export default function TradingApp() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [search]);
+  }, [search, tool, indMenu, maximized, toggleFullscreen, toggleMaximize]);
 
   const ticker = tickers[symbol];
   const { base, quote } = splitPair(symbol);
@@ -318,7 +392,7 @@ export default function TradingApp() {
   const otherAlerts = alerts.filter((a) => a.symbol !== symbol);
 
   return (
-    <div className="app">
+    <div ref={appRef} className={`app${expanded ? " chart-expanded" : ""}${isFullscreen ? " is-fullscreen" : ""}`}>
       {/* ---------- floating pill nav ---------- */}
       <header className="nav glass">
         <div className="brand">
@@ -421,6 +495,25 @@ export default function TradingApp() {
           <span className={`status ${status}`} title={`Feed: ${status}`}>
             <i /> {status === "live" ? "Live" : status === "loading" ? "Loading" : status === "error" ? "Error" : "Reconnecting"}
           </span>
+          <button
+            className={`icon-btn ${maximized && !isFullscreen ? "on" : ""}`}
+            onClick={toggleMaximize}
+            disabled={isFullscreen}
+            aria-label={maximized && !isFullscreen ? "Restore layout" : "Maximize chart"}
+            title={isFullscreen ? "Exit fullscreen to change layout" : maximized ? "Restore layout (Alt+M)" : "Maximize chart (Alt+M)"}
+            aria-pressed={maximized && !isFullscreen}
+          >
+            {maximized && !isFullscreen ? <IconRestore /> : <IconMaximize />}
+          </button>
+          <button
+            className={`icon-btn ${isFullscreen ? "on" : ""}`}
+            onClick={() => void toggleFullscreen()}
+            aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+            title={isFullscreen ? "Exit fullscreen (Esc)" : "Fullscreen (Alt+F)"}
+            aria-pressed={isFullscreen}
+          >
+            {isFullscreen ? <IconFullscreenExit /> : <IconFullscreen />}
+          </button>
           <button
             className="icon-btn"
             onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
@@ -586,6 +679,7 @@ export default function TradingApp() {
             <span><kbd>1</kbd>–<kbd>6</kbd> timeframe</span>
             <span><kbd>/</kbd> search</span>
             <span><kbd>Alt</kbd>+<kbd>T</kbd>/<kbd>H</kbd>/<kbd>A</kbd> tools</span>
+            <span><kbd>Alt</kbd>+<kbd>M</kbd> maximize · <kbd>Alt</kbd>+<kbd>F</kbd> fullscreen</span>
           </div>
         </aside>
       </main>

@@ -432,9 +432,16 @@ export default function ChartView(props: Props) {
 
     const ro = new ResizeObserver(() => measurePanes());
     ro.observe(el);
+    const onViewport = () => measurePanes();
+    window.addEventListener("resize", onViewport);
+    document.addEventListener("fullscreenchange", onViewport);
+    document.addEventListener("webkitfullscreenchange", onViewport);
 
     return () => {
       ro.disconnect();
+      window.removeEventListener("resize", onViewport);
+      document.removeEventListener("fullscreenchange", onViewport);
+      document.removeEventListener("webkitfullscreenchange", onViewport);
       chart.unsubscribeCrosshairMove(onMove);
       chart.unsubscribeClick(onClick);
       chart.unsubscribeDblClick(onClick);
