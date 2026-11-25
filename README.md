@@ -30,7 +30,7 @@ Deploy: push to any Git host and import into Vercel (zero config; the page is fu
 | Theme | Light (default: pure white, charcoal `#1C1917`, frosted glass, floating pill nav, 24–28px radii) and dark |
 | State | Symbol/TF in the URL (`?symbol=ETHUSDT&tf=4h`), everything else in `localStorage` |
 | Mobile | Wrapping pill nav, full-width timeframe bar, watchlist as a bottom sheet |
-| Layout | Maximize hides the watchlist and tightens the header so the chart gets the space; Fullscreen uses the browser Fullscreen API (layout expand is the fallback) |
+| Layout | Maximize hides the watchlist and tightens the header; Fullscreen fills the phone or desktop screen with a CSS immersive mode (works even when the Fullscreen API is blocked in a WebView), plus the browser Fullscreen API when available |
 
 ### Keyboard shortcuts
 

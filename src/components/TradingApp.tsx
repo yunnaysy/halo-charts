@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import ChartView, { COLORS, type FeedStatus } from "./ChartView";
 import SymbolSearch from "./SymbolSearch";
 import {
@@ -29,7 +30,11 @@ import {
   exitAppFullscreen,
   getFullscreenElement,
   requestAppFullscreen,
+  setAppHeightVar,
   subscribeFullscreen,
+  subscribeViewport,
+  tryLockLandscape,
+  tryUnlockOrientation,
 } from "@/lib/fullscreen";
 import { fetchTickers, splitPair, subscribe, type Candle, type Interval, type Ticker } from "@/lib/binance";
 import { fmtPct, fmtPrice } from "@/lib/format";
@@ -93,10 +98,13 @@ export default function TradingApp() {
   const [sideOpen, setSideOpen] = useState(false);
   const [maximized, setMaximized] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [immersive, setImmersive] = useState(false);
+  const [portalReady, setPortalReady] = useState(false);
   const [alertDraft, setAlertDraft] = useState("");
 
   const appRef = useRef<HTMLDivElement>(null);
-  const maximizedBeforeFs = useRef(false);
+  const immersiveRef = useRef(false);
+  const skipImmersivePop = useRef(false);
   const lastPriceRef = useRef<Record<string, number>>({});
   const alertsRef = useRef(alerts);
   useEffect(() => {
@@ -280,19 +288,51 @@ export default function TradingApp() {
   };
 
   /* ---------- maximize + fullscreen ---------- */
-  const expanded = maximized || isFullscreen;
+  const expanded = maximized || isFullscreen || immersive;
+  const phoneFs = immersive || isFullscreen;
+
+  useEffect(() => {
+    immersiveRef.current = immersive;
+  }, [immersive]);
+
+  useEffect(() => {
+    setPortalReady(true);
+  }, []);
+
+  useEffect(() => {
+    setAppHeightVar();
+    return subscribeViewport(setAppHeightVar);
+  }, []);
 
   useEffect(() => {
     return subscribeFullscreen(() => {
-      const on = Boolean(getFullscreenElement());
-      setIsFullscreen(on);
-      if (!on) setMaximized(maximizedBeforeFs.current);
+      setIsFullscreen(Boolean(getFullscreenElement()));
     });
   }, []);
 
   useEffect(() => {
+    const root = document.documentElement;
+    const body = document.body;
+    if (!immersive) {
+      root.classList.remove("phone-fs");
+      return;
+    }
+    root.classList.add("phone-fs");
+    const prevOverflow = body.style.overflow;
+    body.style.overflow = "hidden";
+    setAppHeightVar();
+    return () => {
+      root.classList.remove("phone-fs");
+      body.style.overflow = prevOverflow;
+    };
+  }, [immersive]);
+
+  useEffect(() => {
     let t: number | undefined;
-    const kick = () => window.dispatchEvent(new Event("resize"));
+    const kick = () => {
+      setAppHeightVar();
+      window.dispatchEvent(new Event("resize"));
+    };
     const id = requestAnimationFrame(() => {
       kick();
       t = window.setTimeout(kick, 80);
@@ -301,24 +341,52 @@ export default function TradingApp() {
       cancelAnimationFrame(id);
       if (t !== undefined) window.clearTimeout(t);
     };
-  }, [expanded]);
+  }, [expanded, immersive]);
+
+  const exitImmersive = useCallback(async () => {
+    skipImmersivePop.current = true;
+    setImmersive(false);
+    tryUnlockOrientation();
+    await exitAppFullscreen();
+    const st = history.state as { haloImmersive?: boolean } | null;
+    if (st?.haloImmersive) history.back();
+    queueMicrotask(() => {
+      skipImmersivePop.current = false;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!immersive) return;
+    const st = history.state as { haloImmersive?: boolean } | null;
+    if (!st?.haloImmersive) history.pushState({ ...(st ?? {}), haloImmersive: true }, "");
+    const onPop = () => {
+      if (skipImmersivePop.current) return;
+      if (!immersiveRef.current) return;
+      setImmersive(false);
+      tryUnlockOrientation();
+      void exitAppFullscreen();
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [immersive]);
 
   const toggleMaximize = useCallback(() => {
+    if (immersiveRef.current) return;
     setMaximized((v) => !v);
     setSideOpen(false);
   }, []);
 
   const toggleFullscreen = useCallback(async () => {
-    if (getFullscreenElement()) {
-      await exitAppFullscreen();
+    if (immersiveRef.current || getFullscreenElement()) {
+      await exitImmersive();
       return;
     }
-    maximizedBeforeFs.current = maximized;
-    setMaximized(true);
     setSideOpen(false);
+    setImmersive(true);
     const el = appRef.current;
     if (el && canRequestFullscreen(el)) await requestAppFullscreen(el);
-  }, [maximized]);
+    await tryLockLandscape();
+  }, [exitImmersive]);
 
   /* ---------- keyboard shortcuts ---------- */
   useEffect(() => {
@@ -350,8 +418,8 @@ export default function TradingApp() {
           setIndMenu(false);
           return;
         }
-        if (getFullscreenElement()) {
-          void exitAppFullscreen();
+        if (immersive || getFullscreenElement()) {
+          void exitImmersive();
           return;
         }
         if (maximized) setMaximized(false);
@@ -374,7 +442,7 @@ export default function TradingApp() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [search, tool, indMenu, maximized, toggleFullscreen, toggleMaximize]);
+  }, [search, tool, indMenu, maximized, immersive, toggleFullscreen, toggleMaximize, exitImmersive]);
 
   const ticker = tickers[symbol];
   const { base, quote } = splitPair(symbol);
@@ -392,7 +460,7 @@ export default function TradingApp() {
   const otherAlerts = alerts.filter((a) => a.symbol !== symbol);
 
   return (
-    <div ref={appRef} className={`app${expanded ? " chart-expanded" : ""}${isFullscreen ? " is-fullscreen" : ""}`}>
+    <div ref={appRef} className={`app${expanded ? " chart-expanded" : ""}${isFullscreen ? " is-fullscreen" : ""}${immersive ? " phone-fs" : ""}`}>
       {/* ---------- floating pill nav ---------- */}
       <header className="nav glass">
         <div className="brand">
@@ -496,23 +564,23 @@ export default function TradingApp() {
             <i /> {status === "live" ? "Live" : status === "loading" ? "Loading" : status === "error" ? "Error" : "Reconnecting"}
           </span>
           <button
-            className={`icon-btn ${maximized && !isFullscreen ? "on" : ""}`}
+            className={`icon-btn ${maximized && !phoneFs ? "on" : ""}`}
             onClick={toggleMaximize}
-            disabled={isFullscreen}
-            aria-label={maximized && !isFullscreen ? "Restore layout" : "Maximize chart"}
-            title={isFullscreen ? "Exit fullscreen to change layout" : maximized ? "Restore layout (Alt+M)" : "Maximize chart (Alt+M)"}
-            aria-pressed={maximized && !isFullscreen}
+            disabled={phoneFs}
+            aria-label={maximized && !phoneFs ? "Restore layout" : "Maximize chart"}
+            title={phoneFs ? "Exit fullscreen to change layout" : maximized ? "Restore layout (Alt+M)" : "Maximize chart (Alt+M)"}
+            aria-pressed={maximized && !phoneFs}
           >
-            {maximized && !isFullscreen ? <IconRestore /> : <IconMaximize />}
+            {maximized && !phoneFs ? <IconRestore /> : <IconMaximize />}
           </button>
           <button
-            className={`icon-btn ${isFullscreen ? "on" : ""}`}
+            className={`icon-btn ${phoneFs ? "on" : ""}`}
             onClick={() => void toggleFullscreen()}
-            aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-            title={isFullscreen ? "Exit fullscreen (Esc)" : "Fullscreen (Alt+F)"}
-            aria-pressed={isFullscreen}
+            aria-label={phoneFs ? "Exit fullscreen" : "Enter fullscreen"}
+            title={phoneFs ? "Exit fullscreen (Esc)" : "Fullscreen (Alt+F)"}
+            aria-pressed={phoneFs}
           >
-            {isFullscreen ? <IconFullscreenExit /> : <IconFullscreen />}
+            {phoneFs ? <IconFullscreenExit /> : <IconFullscreen />}
           </button>
           <button
             className="icon-btn"
@@ -555,6 +623,28 @@ export default function TradingApp() {
             </div>
           </div>
           <div className="chart-body">
+            {immersive && (
+              <div className="fs-dock">
+                <button className="symbol-btn" onClick={() => setSearch({ mode: "symbol", query: "" })} title="Search symbol">
+                  <span className="coin sm">{base.slice(0, 1)}</span>
+                  <b>{base}</b>
+                  <small>{quote}</small>
+                </button>
+                <div className="seg" role="tablist" aria-label="Timeframe">
+                  {INTERVALS.map((i) => (
+                    <button
+                      key={i.value}
+                      role="tab"
+                      aria-selected={interval === i.value}
+                      className={interval === i.value ? "on" : ""}
+                      onClick={() => setIntervalTf(i.value)}
+                    >
+                      {i.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             {ready && (
               <ChartView
                 symbol={symbol}
@@ -683,6 +773,22 @@ export default function TradingApp() {
           </div>
         </aside>
       </main>
+
+      {portalReady &&
+        createPortal(
+          <button
+            type="button"
+            className={`fs-fab${phoneFs ? " on" : ""}`}
+            onClick={() => void toggleFullscreen()}
+            aria-label={phoneFs ? "Exit fullscreen" : "Fullscreen chart"}
+            title={phoneFs ? "Exit fullscreen" : "Fullscreen chart"}
+            data-testid="fs-fab"
+          >
+            {phoneFs ? <IconFullscreenExit /> : <IconFullscreen />}
+            <span className="fs-fab-label">{phoneFs ? "Exit" : "Fullscreen"}</span>
+          </button>,
+          document.body,
+        )}
 
       {search && (
         <SymbolSearch
