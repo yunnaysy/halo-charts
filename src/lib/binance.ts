@@ -1,0 +1,202 @@
+// Binance public market-data helpers (no API key required).
+// data-api.binance.vision / data-stream.binance.vision are Binance's market-data-only
+// mirrors and work from regions where api.binance.com is geo-restricted.
+
+export type Interval = "1m" | "5m" | "15m" | "1h" | "4h" | "1d";
+
+export interface Candle {
+  time: number; // unix seconds (bar open time)
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export interface Ticker {
+  symbol: string;
+  last: number;
+  open: number;
+  high: number;
+  low: number;
+  quoteVolume: number;
+  changePct: number;
+}
+
+export interface SymbolInfo {
+  symbol: string;
+  base: string;
+  quote: string;
+  quoteVolume: number;
+}
+
+const REST_HOSTS = ["https://data-api.binance.vision", "https://api.binance.com"];
+const WS_HOSTS = ["wss://data-stream.binance.vision", "wss://stream.binance.com:9443"];
+
+let restIdx = 0;
+let wsIdx = 0;
+
+async function getJSON<T>(path: string, signal?: AbortSignal): Promise<T> {
+  let lastErr: unknown;
+  for (let i = 0; i < REST_HOSTS.length; i++) {
+    const idx = (restIdx + i) % REST_HOSTS.length;
+    try {
+      const res = await fetch(REST_HOSTS[idx] + path, { signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      restIdx = idx;
+      return (await res.json()) as T;
+    } catch (e) {
+      if ((e as Error).name === "AbortError") throw e;
+      lastErr = e;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error("Network error");
+}
+
+type RawKline = [number, string, string, string, string, string, ...unknown[]];
+
+const toCandle = (k: RawKline): Candle => ({
+  time: Math.floor(k[0] / 1000),
+  open: +k[1],
+  high: +k[2],
+  low: +k[3],
+  close: +k[4],
+  volume: +k[5],
+});
+
+export async function fetchKlines(
+  symbol: string,
+  interval: Interval,
+  opts: { limit?: number; endTime?: number; signal?: AbortSignal } = {},
+): Promise<Candle[]> {
+  const q = new URLSearchParams({ symbol, interval, limit: String(opts.limit ?? 1000) });
+  if (opts.endTime) q.set("endTime", String(opts.endTime));
+  const raw = await getJSON<RawKline[]>(`/api/v3/klines?${q}`, opts.signal);
+  return raw.map(toCandle);
+}
+
+const QUOTES = ["USDT", "USDC", "FDUSD", "TUSD", "BTC", "ETH", "BNB", "EUR", "TRY", "BRL", "JPY", "IDR", "DAI"];
+
+function splitSymbol(s: string): { base: string; quote: string } {
+  for (const q of QUOTES) if (s.endsWith(q) && s.length > q.length) return { base: s.slice(0, -q.length), quote: q };
+  return { base: s, quote: "" };
+}
+
+let symbolCache: Promise<SymbolInfo[]> | null = null;
+
+export function fetchSymbols(): Promise<SymbolInfo[]> {
+  if (!symbolCache) {
+    symbolCache = getJSON<Array<{ symbol: string; quoteVolume: string; count: number }>>(
+      "/api/v3/ticker/24hr?type=MINI",
+    )
+      .then((rows) =>
+        rows
+          .filter((r) => r.count > 0 && +r.quoteVolume > 0)
+          .map((r) => ({ symbol: r.symbol, ...splitSymbol(r.symbol), quoteVolume: +r.quoteVolume }))
+          .sort((a, b) => {
+            // USDT pairs first (most liquid), then by quote volume
+            const au = a.quote === "USDT" ? 1 : 0;
+            const bu = b.quote === "USDT" ? 1 : 0;
+            return bu - au || b.quoteVolume - a.quoteVolume;
+          }),
+      )
+      .catch((e) => {
+        symbolCache = null;
+        throw e;
+      });
+  }
+  return symbolCache;
+}
+
+export async function fetchTickers(symbols: string[]): Promise<Ticker[]> {
+  if (!symbols.length) return [];
+  const q = encodeURIComponent(JSON.stringify(symbols));
+  const rows = await getJSON<
+    Array<{ symbol: string; lastPrice: string; openPrice: string; highPrice: string; lowPrice: string; quoteVolume: string }>
+  >(`/api/v3/ticker/24hr?type=MINI&symbols=${q}`);
+  return rows.map((r) => {
+    const last = +r.lastPrice;
+    const open = +r.openPrice;
+    return {
+      symbol: r.symbol,
+      last,
+      open,
+      high: +r.highPrice,
+      low: +r.lowPrice,
+      quoteVolume: +r.quoteVolume,
+      changePct: open ? ((last - open) / open) * 100 : 0,
+    };
+  });
+}
+
+/**
+ * Resilient WebSocket subscription with host fallback and exponential backoff.
+ * Returns an unsubscribe function.
+ */
+export function subscribe(
+  path: string, // e.g. "/ws/btcusdt@kline_1m" or "/stream?streams=a/b"
+  onMessage: (data: unknown) => void,
+  onStatus?: (s: "connecting" | "live" | "offline") => void,
+): () => void {
+  let ws: WebSocket | null = null;
+  let closed = false;
+  let attempt = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const connect = () => {
+    if (closed) return;
+    onStatus?.("connecting");
+    const host = WS_HOSTS[wsIdx % WS_HOSTS.length];
+    ws = new WebSocket(host + path);
+    ws.onopen = () => {
+      attempt = 0;
+      onStatus?.("live");
+    };
+    ws.onmessage = (ev) => {
+      try {
+        onMessage(JSON.parse(ev.data as string));
+      } catch {
+        /* ignore malformed frames */
+      }
+    };
+    ws.onclose = () => {
+      if (closed) return;
+      onStatus?.("offline");
+      attempt++;
+      if (attempt % 2 === 0) wsIdx++; // rotate host after repeated failures
+      timer = setTimeout(connect, Math.min(15000, 500 * 2 ** attempt));
+    };
+    ws.onerror = () => ws?.close();
+  };
+  connect();
+  return () => {
+    closed = true;
+    clearTimeout(timer);
+    if (ws) {
+      ws.onclose = null;
+      ws.onerror = null;
+      ws.onmessage = null;
+      ws.close();
+    }
+  };
+}
+
+export function klineStreamPath(symbol: string, interval: Interval) {
+  return `/ws/${symbol.toLowerCase()}@kline_${interval}`;
+}
+
+export interface KlineMsg {
+  e: "kline";
+  k: { t: number; o: string; h: string; l: string; c: string; v: string; x: boolean };
+}
+
+export function parseKlineMsg(m: unknown): Candle | null {
+  const msg = m as KlineMsg;
+  if (!msg || msg.e !== "kline") return null;
+  const k = msg.k;
+  return { time: Math.floor(k.t / 1000), open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v };
+}
+
+export function splitPair(symbol: string) {
+  return splitSymbol(symbol);
+}
