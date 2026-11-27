@@ -54,7 +54,7 @@ src/components/
 src/lib/
   binance.ts        REST + WebSocket helpers (no key)
   indicators.ts     SMA, EMA, RSI (Wilder), MACD
-  trendPrimitive.ts canvas trend-line primitive
+  drawingsPrimitive.ts canvas primitive for trend lines, rays and Fibonacci
 ```
 
 ## Notes
@@ -65,7 +65,7 @@ src/lib/
 
 ## Backlog (next features)
 
-1. **More drawing tools**: rays, parallel channels, Fibonacci retracement, rectangles, text notes; select, drag and delete individual drawings; magnet to OHLC.
+1. **More drawing tools**: parallel channels, rectangles, text notes; magnet to OHLC.
 2. **Indicator engine**: Bollinger Bands, VWAP, Stochastic RSI, ATR, Ichimoku, SuperTrend, volume profile; per-indicator settings dialog and colours; multiple instances.
 3. **Chart types**: Heikin-Ashi, line, area, bars, baseline; log scale toggle; percent and indexed-to-100 modes.
 4. **Server alerts**: persist alerts (Vercel KV/Neon) plus a cron or edge worker for alerts that fire while the tab is closed; email, Telegram and push delivery.

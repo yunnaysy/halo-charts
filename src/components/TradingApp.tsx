@@ -19,11 +19,13 @@ import {
   IconPlus,
   IconRestore,
   IconSearch,
+  IconRay,
   IconSun,
   IconTrash,
   IconTrend,
   IconX,
   Logo,
+  IconFib,
 } from "./Icons";
 import {
   canRequestFullscreen,
@@ -42,8 +44,13 @@ import { load, save } from "@/lib/storage";
 import {
   DEFAULT_INDICATORS,
   DEFAULT_WATCHLIST,
+  EMPTY_DRAWINGS,
   INTERVALS,
+  drawingsCount,
+  normalizeDrawingsMap,
+  removeDrawing,
   type Drawings,
+  type DrawingRef,
   type IndicatorState,
   type PriceAlert,
   type Theme,
@@ -57,7 +64,6 @@ interface Toast {
   body?: string;
 }
 
-const EMPTY_DRAWINGS: Drawings = { hlines: [], trends: [] };
 const VALID_TF = new Set(INTERVALS.map((i) => i.value));
 
 function beep() {
@@ -89,6 +95,7 @@ export default function TradingApp() {
   const [drawingsMap, setDrawingsMap] = useState<Record<string, Drawings>>({});
   const [compare, setCompare] = useState<string | null>(null);
   const [tool, setTool] = useState<Tool>("cursor");
+  const [selected, setSelected] = useState<DrawingRef | null>(null);
   const [search, setSearch] = useState<{ mode: SearchMode; query: string } | null>(null);
   const [tickers, setTickers] = useState<Record<string, Ticker>>({});
   const [status, setStatus] = useState<FeedStatus>("loading");
@@ -127,7 +134,7 @@ export default function TradingApp() {
     setIndicators({ ...DEFAULT_INDICATORS, ...load("tv.indicators", {}) });
     setWatchlist(load("tv.watchlist", DEFAULT_WATCHLIST));
     setAlerts(load("tv.alerts", []));
-    setDrawingsMap(load("tv.drawings", {}));
+    setDrawingsMap(normalizeDrawingsMap(load("tv.drawings", {})));
     setReady(true);
     /* eslint-enable react-hooks/set-state-in-effect */
   }, []);
@@ -273,13 +280,28 @@ export default function TradingApp() {
 
   const drawings = drawingsMap[symbol] ?? EMPTY_DRAWINGS;
   const onDrawingsChange = useCallback((d: Drawings) => setDrawingsMap((m) => ({ ...m, [symbol]: d })), [symbol]);
-  const clearDrawings = () => setDrawingsMap((m) => ({ ...m, [symbol]: EMPTY_DRAWINGS }));
+  const clearDrawings = () => {
+    setSelected(null);
+    setDrawingsMap((m) => ({ ...m, [symbol]: { ...EMPTY_DRAWINGS } }));
+  };
   const onToolDone = useCallback(() => setTool("cursor"), []);
+  const onSelect = useCallback((s: DrawingRef | null) => setSelected(s), []);
+  const deleteSelected = () => {
+    if (!selected) return;
+    onDrawingsChange(removeDrawing(drawings, selected));
+    setSelected(null);
+  };
+  const onTrash = () => {
+    if (selected) deleteSelected();
+    else clearDrawings();
+  };
+  const hasDrawings = drawingsCount(drawings) > 0;
 
   /* ---------- selection ---------- */
   const openSymbol = useCallback((sym: string) => {
     setSymbol(sym);
     setTool("cursor");
+    setSelected(null);
     setSideOpen(false);
   }, []);
 
@@ -412,11 +434,20 @@ export default function TradingApp() {
           if (!getFullscreenElement()) toggleMaximize();
           return;
         }
-        const map: Record<string, Tool> = { KeyH: "hline", KeyT: "trend", KeyA: "alert" };
+        const map: Record<string, Tool> = { KeyH: "hline", KeyT: "trend", KeyA: "alert", KeyR: "ray" };
         if (map[e.code]) {
           e.preventDefault();
           setTool((t) => (t === map[e.code] ? "cursor" : map[e.code]));
         }
+        return;
+      }
+      if ((e.key === "Delete" || e.key === "Backspace") && selected) {
+        e.preventDefault();
+        setDrawingsMap((m) => {
+          const cur = m[symbol] ?? EMPTY_DRAWINGS;
+          return { ...m, [symbol]: removeDrawing(cur, selected) };
+        });
+        setSelected(null);
         return;
       }
       if (e.key === "Escape") {
@@ -453,7 +484,7 @@ export default function TradingApp() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [search, tool, indMenu, fsSheet, maximized, immersive, toggleFullscreen, toggleMaximize, exitImmersive]);
+  }, [search, tool, selected, symbol, indMenu, fsSheet, maximized, immersive, toggleFullscreen, toggleMaximize, exitImmersive]);
 
   const ticker = tickers[symbol];
   const { base, quote } = splitPair(symbol);
@@ -463,7 +494,9 @@ export default function TradingApp() {
   const tools: { id: Tool; label: string; icon: React.ReactNode; kbd?: string }[] = [
     { id: "cursor", label: "Crosshair", icon: <IconCursor /> },
     { id: "trend", label: "Trend line", icon: <IconTrend />, kbd: "Alt+T" },
+    { id: "ray", label: "Ray", icon: <IconRay />, kbd: "Alt+R" },
     { id: "hline", label: "Horizontal line", icon: <IconHLine />, kbd: "Alt+H" },
+    { id: "fib", label: "Fibonacci retracement", icon: <IconFib /> },
     { id: "alert", label: "Price alert", icon: <IconBell />, kbd: "Alt+A" },
   ];
 
@@ -544,16 +577,18 @@ export default function TradingApp() {
               title={t.kbd ? `${t.label} (${t.kbd})` : t.label}
               aria-label={t.label}
               aria-pressed={tool === t.id}
+              data-testid={`tool-${t.id}`}
             >
               {t.icon}
             </button>
           ))}
           <button
             className="icon-btn"
-            onClick={clearDrawings}
-            title="Clear drawings on this symbol"
-            aria-label="Clear drawings"
-            disabled={!drawings.hlines.length && !drawings.trends.length}
+            onClick={onTrash}
+            title={selected ? "Delete selected drawing" : "Clear drawings on this symbol"}
+            aria-label={selected ? "Delete selected drawing" : "Clear drawings"}
+            disabled={!hasDrawings && !selected}
+            data-testid="tool-clear"
           >
             <IconTrash />
           </button>
@@ -683,6 +718,8 @@ export default function TradingApp() {
                 drawings={drawings}
                 alerts={alerts}
                 onToolDone={onToolDone}
+                selected={selected}
+                onSelect={onSelect}
                 onDrawingsChange={onDrawingsChange}
                 onCreateAlert={createAlert}
                 onLastCandle={onLastCandle}
@@ -795,7 +832,7 @@ export default function TradingApp() {
           <div className="side-foot">
             <span><kbd>1</kbd>–<kbd>6</kbd> timeframe</span>
             <span><kbd>/</kbd> search</span>
-            <span><kbd>Alt</kbd>+<kbd>T</kbd>/<kbd>H</kbd>/<kbd>A</kbd> tools</span>
+            <span><kbd>Alt</kbd>+<kbd>T</kbd>/<kbd>R</kbd>/<kbd>H</kbd>/<kbd>A</kbd> tools</span>
             <span><kbd>Alt</kbd>+<kbd>M</kbd> maximize · <kbd>Alt</kbd>+<kbd>F</kbd> fullscreen</span>
           </div>
         </aside>
@@ -823,7 +860,7 @@ export default function TradingApp() {
           <div
             className={`fs-tools${toolsOpen ? " open" : " collapsed"}`}
             data-testid="fs-tools"
-            data-has-drawings={drawings.hlines.length || drawings.trends.length ? "true" : "false"}
+            data-has-drawings={hasDrawings ? "true" : "false"}
           >
             <button
               type="button"
@@ -853,10 +890,10 @@ export default function TradingApp() {
                 ))}
                 <button
                   type="button"
-                  onClick={clearDrawings}
-                  aria-label="Clear drawings"
-                  title="Clear drawings"
-                  disabled={!drawings.hlines.length && !drawings.trends.length}
+                  onClick={onTrash}
+                  aria-label={selected ? "Delete selected drawing" : "Clear drawings"}
+                  title={selected ? "Delete selected drawing" : "Clear drawings"}
+                  disabled={!hasDrawings && !selected}
                   data-testid="fs-clear"
                 >
                   <IconTrash />

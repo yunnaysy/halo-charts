@@ -79,3 +79,12 @@ export const Logo = (p: SVGProps<SVGSVGElement>) => (
     <rect x="17" y="7" width="4" height="8" rx="1.5" fill="currentColor" opacity=".6" />
   </svg>
 );
+export const IconRay = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}><circle cx="6" cy="18" r="2" fill="currentColor" /><path d="M6 18 20 4" /></svg>
+);
+export const IconFib = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}>
+    <path d="M4 20 20 4" />
+    <path d="M5 16h14M5 12h14M5 8h14" opacity=".65" />
+  </svg>
+);

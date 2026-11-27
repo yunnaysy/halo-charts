@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   createChart,
   CandlestickSeries,
@@ -29,8 +29,9 @@ import {
 } from "@/lib/binance";
 import { ema, macd, rsi, sma, type MacdResult, type Point } from "@/lib/indicators";
 import { fmtCompact, fmtPct, fmtPrice, pricePrecision } from "@/lib/format";
-import type { Drawings, IndicatorState, PriceAlert, Theme, Tool } from "@/lib/types";
-import { TrendLinesPrimitive } from "@/lib/trendPrimitive";
+import type { Drawings, DrawingRef, IndicatorState, PriceAlert, Theme, Tool } from "@/lib/types";
+import { drawingsCount, newDrawingId } from "@/lib/types";
+import { DrawingsPrimitive, type TP } from "@/lib/drawingsPrimitive";
 
 const BAR_SECONDS: Record<Interval, number> = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400 };
 
@@ -118,6 +119,8 @@ interface Props {
   onLastCandle: (symbol: string, c: Candle) => void;
   onStatus: (s: FeedStatus) => void;
   onHint: (msg: string | null) => void;
+  selected: DrawingRef | null;
+  onSelect: (s: DrawingRef | null) => void;
 }
 
 const ts = (t: number) => t as UTCTimestamp;
@@ -159,6 +162,7 @@ const histData = (h: Point[]) =>
 
 export default function ChartView(props: Props) {
   const { symbol, interval, theme, indicators, compare, tool, drawings, alerts } = props;
+  const wrapRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const s = useRef<SeriesRefs>({
@@ -182,7 +186,10 @@ export default function ChartView(props: Props) {
   const hoverRef = useRef(false);
   const anchorRef = useRef<{ t: number; p: number } | null>(null);
   const priceLinesRef = useRef<IPriceLine[]>([]);
-  const trendRef = useRef<TrendLinesPrimitive | null>(null);
+  const drawRef = useRef<DrawingsPrimitive | null>(null);
+  const gestureRef = useRef<{ pointerId: number; first: boolean; moved: boolean; startX: number; startY: number } | null>(null);
+  const handleDragRef = useRef<{ pointerId: number; kind: DrawingRef["kind"]; id: string; which: "p1" | "p2" | "price" } | null>(null);
+  const [handles, setHandles] = useState<{ which: "p1" | "p2" | "price"; x: number; y: number }[]>([]);
   const paneKeysRef = useRef<string[]>(["main"]);
 
   const [legend, setLegend] = useState<Legend>({});
@@ -193,6 +200,83 @@ export default function ChartView(props: Props) {
   useEffect(() => {
     propsRef.current = props;
   });
+
+  const logicalToTime = (l: number | null | undefined): number | undefined => {
+    const c = candlesRef.current;
+    if (l === null || l === undefined || !c.length) return undefined;
+    const dur = BAR_SECONDS[propsRef.current.interval];
+    if (l < 0) return c[0].time + l * dur;
+    if (l > c.length - 1) return c[c.length - 1].time + (l - (c.length - 1)) * dur;
+    const lo = Math.floor(l);
+    const hi = Math.min(c.length - 1, lo + 1);
+    if (lo === hi) return c[lo].time;
+    return c[lo].time + (c[hi].time - c[lo].time) * (l - lo);
+  };
+
+  const mainPlotRect = (): DOMRect | null => {
+    const el = chartRef.current?.panes()[0]?.getHTMLElement();
+    if (!el) return null;
+    const cells = el.querySelectorAll(":scope > td");
+    const plot = (cells[1] ?? cells[0]) as HTMLElement | undefined;
+    return plot?.getBoundingClientRect() ?? null;
+  };
+
+  const eventToTP = (clientX: number, clientY: number): TP | null => {
+    const chart = chartRef.current;
+    const candle = s.current.candle;
+    const plot = mainPlotRect();
+    if (!chart || !candle || !plot) return null;
+    if (clientX < plot.left || clientX > plot.right || clientY < plot.top || clientY > plot.bottom) return null;
+    const logical = chart.timeScale().coordinateToLogical(clientX - plot.left);
+    const price = candle.coordinateToPrice(clientY - plot.top);
+    if (price === null) return null;
+    const t = logicalToTime(logical as number | null) ?? cLastTime();
+    if (t === undefined) return null;
+    return { t, p: price };
+  };
+
+  const cLastTime = () => candlesRef.current[candlesRef.current.length - 1]?.time;
+
+  const significant = (a: TP, b: TP) => {
+    const pa = drawRef.current?.toXY(a.t, a.p);
+    const pb = drawRef.current?.toXY(b.t, b.p);
+    if (pa && pb) return Math.hypot(pa[0] - pb[0], pa[1] - pb[1]) >= 12;
+    return a.t !== b.t || Math.abs(a.p - b.p) > 1e-8;
+  };
+
+  const layoutHandles = () => {
+    const P = propsRef.current;
+    const wrap = wrapRef.current;
+    const prim = drawRef.current;
+    const candle = s.current.candle;
+    const plot = mainPlotRect();
+    if (!P.selected || !wrap || !plot) {
+      setHandles([]);
+      return;
+    }
+    const wr = wrap.getBoundingClientRect();
+    const pts: { which: "p1" | "p2" | "price"; x: number; y: number }[] = [];
+    const pushXY = (xy: [number, number] | null, which: "p1" | "p2" | "price") => {
+      if (!xy) return;
+      pts.push({ which, x: plot.left - wr.left + xy[0], y: plot.top - wr.top + xy[1] });
+    };
+    const sel = P.selected;
+    if (sel.kind === "hline") {
+      const h = P.drawings.hlines.find((x) => x.id === sel.id);
+      if (h) {
+        const y = candle?.priceToCoordinate(h.price);
+        if (y != null) pts.push({ which: "price", x: 22, y: plot.top - wr.top + y });
+      }
+    } else {
+      const list = sel.kind === "trend" ? P.drawings.trends : sel.kind === "ray" ? P.drawings.rays : P.drawings.fibs;
+      const ln = list.find((x) => x.id === sel.id);
+      if (ln) {
+        pushXY(prim?.toXY(ln.t1, ln.p1) ?? null, "p1");
+        pushXY(prim?.toXY(ln.t2, ln.p2) ?? null, "p2");
+      }
+    }
+    setHandles(pts);
+  };
 
   /* ---------------- legend helpers ---------------- */
   const legendAt = useCallback((time?: number): Legend => {
@@ -332,7 +416,7 @@ export default function ChartView(props: Props) {
       },
     });
     chartRef.current = chart;
-    if (process.env.NODE_ENV !== "production") (window as unknown as { __halo: unknown }).__halo = { chart, s, candlesRef, trendRef };
+    if (process.env.NODE_ENV !== "production") (window as unknown as { __halo: unknown }).__halo = { chart, s, candlesRef, drawRef };
     s.current.candle = chart.addSeries(CandlestickSeries, {
       upColor: COLORS.up,
       downColor: COLORS.down,
@@ -340,68 +424,42 @@ export default function ChartView(props: Props) {
       wickDownColor: COLORS.down,
       borderVisible: false,
     });
-    const trend = new TrendLinesPrimitive(
+    const drawingsPrim = new DrawingsPrimitive(
       () => candlesRef.current,
       () => BAR_SECONDS[propsRef.current.interval],
     );
-    s.current.candle.attachPrimitive(trend);
-    trendRef.current = trend;
-
-    const logicalToTime = (l: number | undefined): number | undefined => {
-      const c = candlesRef.current;
-      if (l === undefined || !c.length) return undefined;
-      const dur = BAR_SECONDS[propsRef.current.interval];
-      if (l < 0) return c[0].time + l * dur;
-      if (l > c.length - 1) return c[c.length - 1].time + (l - (c.length - 1)) * dur;
-      return c[Math.round(l)].time;
-    };
+    s.current.candle.attachPrimitive(drawingsPrim);
+    drawRef.current = drawingsPrim;
 
     const onMove = (p: MouseEventParams<Time>) => {
       hoverRef.current = p.time !== undefined;
       setLegend(legendAt(p.time as number | undefined));
-      const a = anchorRef.current;
-      if (a && p.point && s.current.candle) {
-        const price = s.current.candle.coordinateToPrice(p.point.y);
-        const t = logicalToTime(p.logical as number | undefined);
-        if (price !== null && t !== undefined) trend.update({ preview: { t1: a.t, p1: a.p, t2: t, p2: price } });
-      }
       measurePanes();
     };
     chart.subscribeCrosshairMove(onMove);
 
     const onClick = (p: MouseEventParams<Time>) => {
       const P = propsRef.current;
+      if (P.tool !== "cursor" || !p.point) return;
+      if (p.paneIndex !== undefined && p.paneIndex !== 0) {
+        P.onSelect(null);
+        return;
+      }
       const candle = s.current.candle;
-      if (P.tool === "cursor" || !p.point || !candle) return;
-      if (p.paneIndex !== undefined && p.paneIndex !== 0) return;
-      const price = candle.coordinateToPrice(p.point.y);
-      if (price === null) return;
-      if (P.tool === "hline") {
-        P.onDrawingsChange({ ...P.drawings, hlines: [...P.drawings.hlines, price] });
-        P.onToolDone();
-      } else if (P.tool === "alert") {
-        P.onCreateAlert(price);
-        P.onToolDone();
-      } else if (P.tool === "trend") {
-        const t = logicalToTime(p.logical as number | undefined);
-        if (t === undefined) return;
-        const a = anchorRef.current;
-        if (!a) {
-          anchorRef.current = { t, p: price };
-          P.onHint("Click the second point");
-        } else if (t !== a.t || price !== a.p) {
-          const [p1, p2] = a.t <= t ? [{ t: a.t, p: a.p }, { t, p: price }] : [{ t, p: price }, { t: a.t, p: a.p }];
-          P.onDrawingsChange({ ...P.drawings, trends: [...P.drawings.trends, { t1: p1.t, p1: p1.p, t2: p2.t, p2: p2.p }] });
-          anchorRef.current = null;
-          trend.update({ preview: null });
-          P.onHint(null);
-          P.onToolDone();
+      let best: { ref: DrawingRef; dist: number } | null = null;
+      if (candle) {
+        for (const h of P.drawings.hlines) {
+          const y = candle.priceToCoordinate(h.price);
+          if (y == null) continue;
+          const dist = Math.abs(y - p.point.y);
+          if (dist <= 16 && (!best || dist < best.dist)) best = { ref: { kind: "hline", id: h.id }, dist };
         }
       }
+      const primHit = drawRef.current?.hitAt(p.point.x, p.point.y);
+      if (primHit && (!best || primHit.dist < best.dist)) best = { ref: { kind: primHit.kind, id: primHit.id }, dist: primHit.dist };
+      P.onSelect(best ? best.ref : null);
     };
     chart.subscribeClick(onClick);
-    // a quick second click is reported as a double-click, so treat it as a click too
-    chart.subscribeDblClick(onClick);
 
     const onRange = (range: LogicalRange | null) => {
       if (!range || range.from > 40 || loadingOlderRef.current || historyDoneRef.current) return;
@@ -451,7 +509,7 @@ export default function ChartView(props: Props) {
       vv?.removeEventListener("scroll", onViewport);
       chart.unsubscribeCrosshairMove(onMove);
       chart.unsubscribeClick(onClick);
-      chart.unsubscribeDblClick(onClick);
+      drawRef.current = null;
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
       chart.remove();
       chartRef.current = null;
@@ -670,9 +728,17 @@ export default function ChartView(props: Props) {
     priceLinesRef.current.forEach((l) => candle.removePriceLine(l));
     priceLinesRef.current = [];
 
-    drawings.hlines.forEach((price) =>
+    const selectedH = props.selected?.kind === "hline" ? props.selected.id : null;
+    drawings.hlines.forEach((h) =>
       priceLinesRef.current.push(
-        candle.createPriceLine({ price, color: COLORS.hline, lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: true, title: "" }),
+        candle.createPriceLine({
+          price: h.price,
+          color: COLORS.hline,
+          lineWidth: h.id === selectedH ? 2 : 1,
+          lineStyle: LineStyle.Solid,
+          axisLabelVisible: true,
+          title: "",
+        }),
       ),
     );
     alerts
@@ -683,19 +749,31 @@ export default function ChartView(props: Props) {
         ),
       );
 
-    trendRef.current?.update({ lines: drawings.trends, color: theme === "dark" ? COLORS.trendDark : COLORS.trend });
-  }, [drawings, alerts, symbol, theme, dataVersion]);
+    const ink = theme === "dark" ? COLORS.trendDark : COLORS.trend;
+    drawRef.current?.update({
+      drawings,
+      color: ink,
+      labelColor: ink,
+      fibFill: theme === "dark" ? "rgba(231,229,228,0.12)" : "rgba(28,25,23,0.07)",
+      selectedId: props.selected && props.selected.kind !== "hline" ? props.selected.id : null,
+    });
+    requestAnimationFrame(layoutHandles);
+  }, [drawings, alerts, symbol, theme, dataVersion, props.selected]);
 
   /* ---------------- tool changes ---------------- */
   useEffect(() => {
-    if (tool !== "trend" && anchorRef.current) {
+    const twoPoint = tool === "trend" || tool === "ray" || tool === "fib";
+    if (!twoPoint && anchorRef.current) {
       anchorRef.current = null;
-      trendRef.current?.update({ preview: null });
+      drawRef.current?.update({ preview: null });
     }
     const P = propsRef.current;
+    if (tool !== "cursor") P.onSelect(null);
     if (tool === "hline") P.onHint("Tap the chart to place a horizontal line");
     else if (tool === "alert") P.onHint("Tap a price level to set an alert");
-    else if (tool === "trend") P.onHint("Tap the first point of the trend line");
+    else if (tool === "trend") P.onHint("Tap two points, or drag, to draw a trend line");
+    else if (tool === "ray") P.onHint("Tap two points, or drag, to draw a ray");
+    else if (tool === "fib") P.onHint("Tap two points, or drag, to draw a Fibonacci retracement");
     else P.onHint(null);
 
     /* Disable drag/pan while a drawing tool is active so a tap places the line. */
@@ -717,6 +795,158 @@ export default function ChartView(props: Props) {
     }
   }, [tool]);
 
+
+  const commitTwoPoint = (a: TP, b: TP, kind: "trend" | "ray" | "fib") => {
+    const P = propsRef.current;
+    const line = { id: newDrawingId(), t1: a.t, p1: a.p, t2: b.t, p2: b.p };
+    if (kind === "trend") P.onDrawingsChange({ ...P.drawings, trends: [...P.drawings.trends, line] });
+    else if (kind === "ray") P.onDrawingsChange({ ...P.drawings, rays: [...P.drawings.rays, line] });
+    else P.onDrawingsChange({ ...P.drawings, fibs: [...P.drawings.fibs, line] });
+    anchorRef.current = null;
+    gestureRef.current = null;
+    drawRef.current?.update({ preview: null });
+    P.onHint(null);
+    P.onToolDone();
+  };
+
+  const updatePreview = (a: TP, b: TP) => {
+    const tool = propsRef.current.tool;
+    if (tool === "trend" || tool === "ray" || tool === "fib") {
+      drawRef.current?.update({ preview: { kind: tool, t1: a.t, p1: a.p, t2: b.t, p2: b.p } });
+    }
+  };
+
+  const onDrawPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    const tp = eventToTP(e.clientX, e.clientY);
+    if (!tp) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const tool = propsRef.current.tool;
+    if (tool === "hline" || tool === "alert") {
+      gestureRef.current = { pointerId: e.pointerId, first: true, moved: false, startX: e.clientX, startY: e.clientY };
+      anchorRef.current = tp;
+      return;
+    }
+    if (tool !== "trend" && tool !== "ray" && tool !== "fib") return;
+    if (!anchorRef.current) {
+      anchorRef.current = tp;
+      gestureRef.current = { pointerId: e.pointerId, first: true, moved: false, startX: e.clientX, startY: e.clientY };
+      updatePreview(tp, tp);
+      propsRef.current.onHint("Tap the second point, or drag");
+    } else {
+      gestureRef.current = { pointerId: e.pointerId, first: false, moved: false, startX: e.clientX, startY: e.clientY };
+      updatePreview(anchorRef.current, tp);
+    }
+  };
+
+  const onDrawPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const g = gestureRef.current;
+    if (g && g.pointerId === e.pointerId && Math.hypot(e.clientX - g.startX, e.clientY - g.startY) >= 8) {
+      g.moved = true;
+    }
+    const tp = eventToTP(e.clientX, e.clientY);
+    if (!tp) return;
+    const tool = propsRef.current.tool;
+    const a = anchorRef.current;
+    if (a && (tool === "trend" || tool === "ray" || tool === "fib")) updatePreview(a, tp);
+  };
+
+  const onDrawPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const g = gestureRef.current;
+    if (g && g.pointerId !== e.pointerId) return;
+    const tp = eventToTP(e.clientX, e.clientY) ?? (anchorRef.current && g?.moved ? null : anchorRef.current);
+    const tool = propsRef.current.tool;
+    const a = anchorRef.current;
+    if (tool === "hline" || tool === "alert") {
+      const price = tp?.p ?? a?.p;
+      if (price !== undefined) {
+        if (tool === "hline") {
+          propsRef.current.onDrawingsChange({
+            ...propsRef.current.drawings,
+            hlines: [...propsRef.current.drawings.hlines, { id: newDrawingId(), price }],
+          });
+        } else propsRef.current.onCreateAlert(price);
+        propsRef.current.onHint(null);
+        propsRef.current.onToolDone();
+      }
+      anchorRef.current = null;
+      gestureRef.current = null;
+      return;
+    }
+    if ((tool !== "trend" && tool !== "ray" && tool !== "fib") || !a) {
+      gestureRef.current = null;
+      return;
+    }
+    if (!tp) {
+      gestureRef.current = null;
+      return;
+    }
+    if (g?.first && !g.moved) {
+      // first tap: keep the anchor and wait for a second tap or a later drag
+      gestureRef.current = null;
+      updatePreview(a, a);
+      propsRef.current.onHint("Tap the second point, or drag");
+      return;
+    }
+    if (significant(a, tp)) commitTwoPoint(a, tp, tool);
+    else {
+      gestureRef.current = null;
+      propsRef.current.onHint("Tap the second point, or drag");
+    }
+  };
+
+  const onHandlePointerDown = (e: ReactPointerEvent<HTMLButtonElement>, which: "p1" | "p2" | "price") => {
+    e.preventDefault();
+    e.stopPropagation();
+    const sel = propsRef.current.selected;
+    if (!sel) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    handleDragRef.current = { pointerId: e.pointerId, kind: sel.kind, id: sel.id, which };
+  };
+
+  const onHandlePointerMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    const d = handleDragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    const tp = eventToTP(e.clientX, e.clientY);
+    if (!tp) return;
+    const P = propsRef.current;
+    if (d.kind === "hline") {
+      P.onDrawingsChange({
+        ...P.drawings,
+        hlines: P.drawings.hlines.map((h) => (h.id === d.id ? { ...h, price: tp.p } : h)),
+      });
+      return;
+    }
+    const key = d.kind === "trend" ? "trends" : d.kind === "ray" ? "rays" : "fibs";
+    P.onDrawingsChange({
+      ...P.drawings,
+      [key]: P.drawings[key].map((ln) =>
+        ln.id === d.id ? { ...ln, ...(d.which === "p1" ? { t1: tp.t, p1: tp.p } : { t2: tp.t, p2: tp.p }) } : ln,
+      ),
+    });
+  };
+
+  const onHandlePointerUp = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    const d = handleDragRef.current;
+    if (d && d.pointerId === e.pointerId) handleDragRef.current = null;
+  };
+
+  /* Keep endpoint handles glued to the chart when the user pans or zooms. */
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const onRange = () => layoutHandles();
+    chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);
+    const ro = new ResizeObserver(() => layoutHandles());
+    if (wrapRef.current) ro.observe(wrapRef.current);
+    layoutHandles();
+    return () => {
+      chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
+      ro.disconnect();
+    };
+  }, [props.selected, drawings, dataVersion]);
+
   /* ---------------- render ---------------- */
   const c = legend.candle;
   const up = c ? c.close >= c.open : true;
@@ -725,8 +955,65 @@ export default function ChartView(props: Props) {
   const topOf = (k: string) => paneTops.find((p) => p.key === k)?.top;
 
   return (
-    <div className={`chart-wrap ${tool !== "cursor" ? "is-drawing" : ""}`} data-testid="chart-wrap">
+    <div
+      ref={wrapRef}
+      className={`chart-wrap ${tool !== "cursor" ? "is-drawing" : ""}`}
+      data-testid="chart-wrap"
+      data-ready={dataVersion > 0 ? "true" : "false"}
+      data-drawing-count={drawingsCount(drawings)}
+      data-trend-count={drawings.trends.length}
+      data-ray-count={drawings.rays.length}
+      data-fib-count={drawings.fibs.length}
+      data-hline-count={drawings.hlines.length}
+      data-selected={props.selected ? `${props.selected.kind}:${props.selected.id}` : ""}
+    >
       <div ref={containerRef} className="chart-canvas" data-testid="chart-canvas" />
+      {tool !== "cursor" && (
+        <div
+          className="draw-layer"
+          data-testid="draw-layer"
+          onPointerDown={onDrawPointerDown}
+          onPointerMove={onDrawPointerMove}
+          onPointerUp={onDrawPointerUp}
+          onPointerCancel={onDrawPointerUp}
+        />
+      )}
+      {tool === "cursor" &&
+        handles.map((h) => (
+          <button
+            key={h.which}
+            type="button"
+            className="draw-handle"
+            data-testid={`draw-handle-${h.which}`}
+            style={{ left: h.x, top: h.y }}
+            aria-label={`Move ${h.which}`}
+            onPointerDown={(e) => onHandlePointerDown(e, h.which)}
+            onPointerMove={onHandlePointerMove}
+            onPointerUp={onHandlePointerUp}
+            onPointerCancel={onHandlePointerUp}
+          />
+        ))}
+      {tool === "cursor" && props.selected && handles.length > 0 && (
+        <button
+          type="button"
+          className="draw-del"
+          data-testid="draw-delete"
+          style={{
+            left: handles.reduce((s, h) => s + h.x, 0) / handles.length,
+            top: Math.min(...handles.map((h) => h.y)) - 28,
+          }}
+          aria-label="Delete drawing"
+          onClick={() => {
+            const sel = props.selected;
+            if (!sel) return;
+            const key = sel.kind === "hline" ? "hlines" : sel.kind === "trend" ? "trends" : sel.kind === "ray" ? "rays" : "fibs";
+            props.onDrawingsChange({ ...drawings, [key]: drawings[key].filter((x) => x.id !== sel.id) });
+            props.onSelect(null);
+          }}
+        >
+          ×
+        </button>
+      )}
       <div className="legend" style={{ top: (topOf("main") ?? 0) + 10 }}>
         <div className="legend-row">
           <span className="legend-sym">{symbol}</span>
