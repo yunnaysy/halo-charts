@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import ChartView, { COLORS, type FeedStatus } from "./ChartView";
 import SymbolSearch from "./SymbolSearch";
+import PositionsPanel, { openFromShape } from "./PositionsPanel";
 import {
   IconBell,
   IconChevron,
@@ -26,6 +27,24 @@ import {
   IconX,
   Logo,
   IconFib,
+  IconLong,
+  IconShort,
+  IconChannel,
+  IconRect,
+  IconArrowTool,
+  IconText,
+  IconMeasure,
+  IconBrush,
+  IconFibExt,
+  IconMagnet,
+  IconUndo,
+  IconRedo,
+  IconCamera,
+  IconPlay,
+  IconPause,
+  IconLayout,
+  IconLock,
+  IconEye,
 } from "./Icons";
 import {
   canRequestFullscreen,
@@ -39,20 +58,36 @@ import {
   tryUnlockOrientation,
 } from "@/lib/fullscreen";
 import { fetchTickers, splitPair, subscribe, type Candle, type Interval, type Ticker } from "@/lib/binance";
+import { normalizePaper, settlePaper, type PaperState } from "@/lib/paper";
 import { fmtPct, fmtPrice } from "@/lib/format";
 import { load, save } from "@/lib/storage";
 import {
+  ALL_INTERVALS,
+  CHART_TYPES,
   DEFAULT_INDICATORS,
+  DEFAULT_STYLE,
   DEFAULT_WATCHLIST,
+  DRAW_COLORS,
   EMPTY_DRAWINGS,
+  EXTRA_INTERVALS,
+  IND_CATALOG,
   INTERVALS,
   drawingsCount,
+  newIndicator,
+  normalizeDrawings,
   normalizeDrawingsMap,
+  normalizeIndicatorItems,
+  patchDrawingStyle,
   removeDrawing,
+  type ChartType,
   type Drawings,
   type DrawingRef,
+  type DrawStyle,
+  type IndicatorInstance,
   type IndicatorState,
+  type LayoutMode,
   type PriceAlert,
+  type ScaleMode,
   type Theme,
   type Tool,
 } from "@/lib/types";
@@ -64,7 +99,7 @@ interface Toast {
   body?: string;
 }
 
-const VALID_TF = new Set(INTERVALS.map((i) => i.value));
+const VALID_TF = new Set(ALL_INTERVALS.map((i) => i.value));
 
 function beep() {
   try {
@@ -111,6 +146,36 @@ export default function TradingApp() {
   const [fsSheet, setFsSheet] = useState(false);
   const [sheetDy, setSheetDy] = useState(0);
   const [alertDraft, setAlertDraft] = useState("");
+  const [extras, setExtras] = useState<IndicatorInstance[]>([]);
+  const [chartType, setChartType] = useState<ChartType>("candles");
+  const [scaleMode, setScaleMode] = useState<ScaleMode>("normal");
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>(1);
+  const [paneSymbols, setPaneSymbols] = useState<string[]>(["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"]);
+  const [activePane, setActivePane] = useState(0);
+  const [magnet, setMagnet] = useState(true);
+  const [drawingsHidden, setDrawingsHidden] = useState(false);
+  const [drawingsLocked, setDrawingsLocked] = useState(false);
+  const [drawStyle, setDrawStyle] = useState<DrawStyle>(DEFAULT_STYLE);
+  const [paper, setPaper] = useState<PaperState>(() => ({ account: { balance: 10000, riskPct: 1 }, open: [], history: [] }));
+  const [showPatterns, setShowPatterns] = useState(false);
+  const [showSR, setShowSR] = useState(false);
+  const [replayIndex, setReplayIndex] = useState<number | null>(null);
+  const [replayPlaying, setReplayPlaying] = useState(false);
+  const [replaySpeed, setReplaySpeed] = useState(1);
+  const [sideTab, setSideTab] = useState<"watch" | "positions">("watch");
+  const [typeMenu, setTypeMenu] = useState(false);
+  const [tfMore, setTfMore] = useState(false);
+  const [toolsMore, setToolsMore] = useState(false);
+  const [indQuery, setIndQuery] = useState("");
+  const [syncCross, setSyncCross] = useState<{ t?: number; p?: number }>({});
+  const [savedLayouts, setSavedLayouts] = useState<
+    { id: string; name: string; at: number; snapshot: Record<string, unknown> }[]
+  >([]);
+  const [layoutMenu, setLayoutMenu] = useState(false);
+  const exportRef = useRef<(() => void) | null>(null);
+  const undoRef = useRef<Drawings[]>([]);
+  const redoRef = useRef<Drawings[]>([]);
+  const replayLen = useRef(200);
   const sheetStartY = useRef<number | null>(null);
 
   const appRef = useRef<HTMLDivElement>(null);
@@ -135,6 +200,16 @@ export default function TradingApp() {
     setWatchlist(load("tv.watchlist", DEFAULT_WATCHLIST));
     setAlerts(load("tv.alerts", []));
     setDrawingsMap(normalizeDrawingsMap(load("tv.drawings", {})));
+    setExtras(normalizeIndicatorItems(load("tv.extras", [])));
+    setChartType(load<ChartType>("tv.chartType", "candles"));
+    setScaleMode(load<ScaleMode>("tv.scaleMode", "normal"));
+    setPaper(normalizePaper(load("tv.paper", null)));
+    setShowPatterns(load("tv.patterns", false));
+    setShowSR(load("tv.sr", false));
+    setMagnet(load("tv.magnet", true));
+    setLayoutMode(load<LayoutMode>("tv.layoutMode", 1));
+    setPaneSymbols(load("tv.paneSymbols", ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"]));
+    setSavedLayouts(load("tv.layouts", []));
     setReady(true);
     /* eslint-enable react-hooks/set-state-in-effect */
   }, []);
@@ -148,11 +223,21 @@ export default function TradingApp() {
     save("tv.watchlist", watchlist);
     save("tv.alerts", alerts);
     save("tv.drawings", drawingsMap);
+    save("tv.extras", extras);
+    save("tv.chartType", chartType);
+    save("tv.scaleMode", scaleMode);
+    save("tv.paper", paper);
+    save("tv.patterns", showPatterns);
+    save("tv.sr", showSR);
+    save("tv.magnet", magnet);
+    save("tv.layoutMode", layoutMode);
+    save("tv.paneSymbols", paneSymbols);
+    save("tv.layouts", savedLayouts);
     const url = new URL(window.location.href);
     url.searchParams.set("symbol", symbol);
     url.searchParams.set("tf", interval);
     window.history.replaceState(null, "", url);
-  }, [ready, symbol, interval, theme, indicators, watchlist, alerts, drawingsMap]);
+  }, [ready, symbol, interval, theme, indicators, watchlist, alerts, drawingsMap, extras, chartType, scaleMode, paper, showPatterns, showSR, magnet, layoutMode, paneSymbols, savedLayouts]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -268,18 +353,43 @@ export default function TradingApp() {
   }, [ready, streamKey, checkPrice]);
 
   /* ---------- chart callbacks ---------- */
+  const paperRef = useRef(paper);
+  useEffect(() => {
+    paperRef.current = paper;
+  }, [paper]);
+
   const onLastCandle = useCallback(
     (sym: string, c: Candle) => {
       checkPrice(sym, c.close);
+      const { next, closed } = settlePaper(paperRef.current, sym, c.close, c);
+      if (closed.length) {
+        setPaper(next);
+        closed.forEach((t) => {
+          const msg = `${t.side.toUpperCase()} ${t.symbol} hit ${t.reason.toUpperCase()} @ ${fmtPrice(t.exit)}  PnL ${t.pnl >= 0 ? "+" : ""}${fmtPrice(t.pnl)}`;
+          pushToast("Paper trade closed", msg);
+          if ("Notification" in window && Notification.permission === "granted") {
+            try { new Notification("Paper trade closed", { body: msg }); } catch { /* */ }
+          }
+        });
+        beep();
+      }
       const t = tickers[sym];
       const chg = t?.open ? ((c.close - t.open) / t.open) * 100 : undefined;
       document.title = `${sym} ${fmtPrice(c.close)}${chg !== undefined ? ` ${chg >= 0 ? "▲" : "▼"} ${fmtPct(chg)}` : ""} · Halo Charts`;
     },
-    [checkPrice, tickers],
+    [checkPrice, tickers, pushToast],
   );
 
   const drawings = drawingsMap[symbol] ?? EMPTY_DRAWINGS;
-  const onDrawingsChange = useCallback((d: Drawings) => setDrawingsMap((m) => ({ ...m, [symbol]: d })), [symbol]);
+  const onDrawingsChange = useCallback((d: Drawings) => {
+    undoRef.current = [...undoRef.current, normalizeDrawings(drawingsMap[symbol] ?? EMPTY_DRAWINGS)].slice(-50);
+    redoRef.current = [];
+    setDrawingsMap((m) => {
+      const next = { ...m, [symbol]: normalizeDrawings(d) };
+      save("tv.drawings", next);
+      return next;
+    });
+  }, [symbol, drawingsMap]);
   const clearDrawings = () => {
     setSelected(null);
     setDrawingsMap((m) => ({ ...m, [symbol]: { ...EMPTY_DRAWINGS } }));
@@ -296,10 +406,44 @@ export default function TradingApp() {
     else clearDrawings();
   };
   const hasDrawings = drawingsCount(drawings) > 0;
+  const undoDraw = () => {
+    const prev = undoRef.current.pop();
+    if (!prev) return;
+    redoRef.current.push(drawings);
+    setDrawingsMap((m) => ({ ...m, [symbol]: prev }));
+    setSelected(null);
+  };
+  const redoDraw = () => {
+    const nxt = redoRef.current.pop();
+    if (!nxt) return;
+    undoRef.current.push(drawings);
+    setDrawingsMap((m) => ({ ...m, [symbol]: nxt }));
+    setSelected(null);
+  };
+
+  useEffect(() => {
+    if (!replayPlaying || replayIndex == null) return;
+    const id = window.setInterval(() => {
+      setReplayIndex((i) => {
+        if (i == null) return i;
+        if (i >= 998) {
+          setReplayPlaying(false);
+          return i;
+        }
+        return i + 1;
+      });
+    }, Math.max(40, 400 / replaySpeed));
+    return () => clearInterval(id);
+  }, [replayPlaying, replaySpeed, replayIndex]);
 
   /* ---------- selection ---------- */
   const openSymbol = useCallback((sym: string) => {
     setSymbol(sym);
+    setPaneSymbols((ps) => {
+      const n = [...ps];
+      n[activePane] = sym;
+      return n;
+    });
     setTool("cursor");
     setSelected(null);
     setSideOpen(false);
@@ -422,7 +566,11 @@ export default function TradingApp() {
     const onKey = (e: KeyboardEvent) => {
       const tgt = e.target as HTMLElement;
       if (search || tgt.closest("input, textarea, select, [contenteditable]")) return;
-      if (e.ctrlKey || e.metaKey) return;
+      if (e.ctrlKey || e.metaKey) {
+        if (e.code === "KeyZ") { e.preventDefault(); if (e.shiftKey) redoDraw(); else undoDraw(); }
+        if (e.code === "KeyY") { e.preventDefault(); redoDraw(); }
+        return;
+      }
       if (e.altKey) {
         if (e.code === "KeyF") {
           e.preventDefault();
@@ -489,16 +637,28 @@ export default function TradingApp() {
   const ticker = tickers[symbol];
   const { base, quote } = splitPair(symbol);
   const toggleInd = (k: keyof IndicatorState) => setIndicators((i) => ({ ...i, [k]: !i[k] }));
-  const activeIndCount = (["volume", "ma", "ema", "rsi", "macd"] as const).filter((k) => indicators[k]).length;
+  const activeIndCount = (["volume", "ma", "ema", "rsi", "macd"] as const).filter((k) => indicators[k]).length + extras.filter((x) => x.visible).length;
 
-  const tools: { id: Tool; label: string; icon: React.ReactNode; kbd?: string }[] = [
+  const primaryTools: { id: Tool; label: string; icon: React.ReactNode; kbd?: string }[] = [
     { id: "cursor", label: "Crosshair", icon: <IconCursor /> },
     { id: "trend", label: "Trend line", icon: <IconTrend />, kbd: "Alt+T" },
-    { id: "ray", label: "Ray", icon: <IconRay />, kbd: "Alt+R" },
-    { id: "hline", label: "Horizontal line", icon: <IconHLine />, kbd: "Alt+H" },
+    { id: "long", label: "Long position", icon: <IconLong /> },
+    { id: "short", label: "Short position", icon: <IconShort /> },
     { id: "fib", label: "Fibonacci retracement", icon: <IconFib /> },
+    { id: "hline", label: "Horizontal line", icon: <IconHLine />, kbd: "Alt+H" },
+  ];
+  const moreTools: { id: Tool; label: string; icon: React.ReactNode; kbd?: string }[] = [
+    { id: "ray", label: "Ray", icon: <IconRay />, kbd: "Alt+R" },
+    { id: "fibext", label: "Fibonacci extension", icon: <IconFibExt /> },
+    { id: "channel", label: "Parallel channel", icon: <IconChannel /> },
+    { id: "rect", label: "Rectangle", icon: <IconRect /> },
+    { id: "arrow", label: "Arrow", icon: <IconArrowTool /> },
+    { id: "text", label: "Text note", icon: <IconText /> },
+    { id: "measure", label: "Price range / measure", icon: <IconMeasure /> },
+    { id: "brush", label: "Brush", icon: <IconBrush /> },
     { id: "alert", label: "Price alert", icon: <IconBell />, kbd: "Alt+A" },
   ];
+  const tools = [...primaryTools, ...moreTools];
 
   const symbolAlerts = alerts.filter((a) => a.symbol === symbol);
   const otherAlerts = alerts.filter((a) => a.symbol !== symbol);
@@ -531,6 +691,20 @@ export default function TradingApp() {
               {i.label}
             </button>
           ))}
+          <div className="tf-more">
+            <button type="button" className={EXTRA_INTERVALS.some((i) => i.value === interval) ? "on" : ""} onClick={() => setTfMore((v) => !v)} data-testid="tf-more" title="More timeframes">
+              {EXTRA_INTERVALS.find((i) => i.value === interval)?.label ?? "More"}
+            </button>
+            {tfMore && (
+              <div className="more-menu" data-testid="tf-more-menu">
+                {EXTRA_INTERVALS.map((i) => (
+                  <button key={i.value} type="button" className={interval === i.value ? "on" : ""} onClick={() => { setIntervalTf(i.value); setTfMore(false); }}>
+                    {i.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
         <div className="menu-anchor">
           <button className={`pill-btn ${indMenu ? "on" : ""}`} onClick={() => setIndMenu((v) => !v)}>
@@ -549,6 +723,28 @@ export default function TradingApp() {
                 </Toggle>
                 <Toggle label="RSI 14" on={indicators.rsi} onClick={() => toggleInd("rsi")} color={COLORS.rsi} />
                 <Toggle label="MACD 12 26 9" on={indicators.macd} onClick={() => toggleInd("macd")} color={COLORS.macd} />
+                <input className="ind-search-input" placeholder="Search indicators…" value={indQuery} onChange={(e) => setIndQuery(e.target.value)} data-testid="ind-search" />
+                <div className="ind-catalog" data-testid="ind-catalog">
+                  {IND_CATALOG.filter((c) => !indQuery || c.name.toLowerCase().includes(indQuery.toLowerCase())).map((cat) => (
+                    <button key={cat.type} type="button" className="mini-btn" onClick={() => setExtras((xs) => [...xs, newIndicator(cat.type)])}>
+                      + {cat.name}
+                    </button>
+                  ))}
+                </div>
+                {extras.map((it) => {
+                  const cat = IND_CATALOG.find((c) => c.type === it.type);
+                  return (
+                    <div key={it.id} className="toggle-row">
+                      <i style={{ background: it.color }} />
+                      <span>{cat?.name ?? it.type}</span>
+                      {cat?.params.map((pr) => (
+                        <PeriodInput key={pr.key} value={it.params[pr.key] ?? pr.min} onChange={(v) => setExtras((xs) => xs.map((x) => x.id === it.id ? { ...x, params: { ...x.params, [pr.key]: v } } : x))} />
+                      ))}
+                      <button className={`switch ${it.visible ? "on" : ""}`} onClick={() => setExtras((xs) => xs.map((x) => x.id === it.id ? { ...x, visible: !x.visible } : x))} role="switch" aria-checked={it.visible} />
+                      <button type="button" className="icon-btn" aria-label="Remove" onClick={() => setExtras((xs) => xs.filter((x) => x.id !== it.id))}><IconX width={13} height={13} /></button>
+                    </div>
+                  );
+                })}
               </div>
             </>
           )}
@@ -569,7 +765,7 @@ export default function TradingApp() {
         </div>
         <span className="nav-sep" />
         <div className="tool-row">
-          {tools.map((t) => (
+          {primaryTools.map((t) => (
             <button
               key={t.id}
               className={`icon-btn ${tool === t.id ? "on" : ""}`}
@@ -592,6 +788,40 @@ export default function TradingApp() {
           >
             <IconTrash />
           </button>
+          <div className="menu-anchor">
+            <button type="button" className={`icon-btn ${toolsMore ? "on" : ""}`} onClick={() => setToolsMore((v) => !v)} aria-label="More drawing tools" data-testid="tool-more" title="More drawing tools">
+              <IconPlus />
+            </button>
+            {toolsMore && (
+              <div className="menu glass tools-more-list" data-testid="tools-more-menu">
+                {moreTools.map((t) => (
+                  <button key={t.id} type="button" className={`icon-btn ${tool === t.id ? "on" : ""}`} title={t.label} aria-label={t.label} data-testid={`tool-${t.id}`} onClick={() => { setTool((cur) => (cur === t.id && t.id !== "cursor" ? "cursor" : t.id)); setToolsMore(false); }}>
+                    {t.icon}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <button type="button" className={`icon-btn ${magnet ? "on" : ""}`} onClick={() => setMagnet((v) => !v)} aria-label="Magnet to OHLC" title="Magnet to OHLC" data-testid="tool-magnet"><IconMagnet /></button>
+          <button type="button" className="icon-btn" onClick={undoDraw} aria-label="Undo" title="Undo (Ctrl+Z)" data-testid="tool-undo"><IconUndo /></button>
+          <button type="button" className="icon-btn" onClick={redoDraw} aria-label="Redo" title="Redo (Ctrl+Y)" data-testid="tool-redo"><IconRedo /></button>
+          <button type="button" className={`icon-btn ${drawingsLocked ? "on" : ""}`} onClick={() => setDrawingsLocked((v) => !v)} aria-label="Lock drawings" title="Lock drawings" data-testid="tool-lock"><IconLock /></button>
+          <button type="button" className={`icon-btn ${drawingsHidden ? "on" : ""}`} onClick={() => setDrawingsHidden((v) => !v)} aria-label="Hide drawings" title="Hide drawings" data-testid="tool-hide"><IconEye /></button>
+          <button type="button" className="icon-btn" onClick={() => exportRef.current?.()} aria-label="Save chart PNG" title="Save chart PNG" data-testid="tool-camera"><IconCamera /></button>
+        </div>
+        <div className="style-bar" data-testid="style-bar">
+          {DRAW_COLORS.map((c) => (
+            <button key={c} type="button" className={`style-dot ${drawStyle.color === c ? "on" : ""}`} style={{ background: c }} aria-label={c} onClick={() => {
+              setDrawStyle((s) => ({ ...s, color: c }));
+              if (selected) onDrawingsChange(patchDrawingStyle(drawings, selected, { ...drawStyle, color: c }));
+            }} />
+          ))}
+          {[1, 2, 3].map((w) => (
+            <button key={w} type="button" className={`width-btn ${drawStyle.width === w ? "on" : ""}`} onClick={() => {
+              setDrawStyle((s) => ({ ...s, width: w }));
+              if (selected) onDrawingsChange(patchDrawingStyle(drawings, selected, { ...drawStyle, width: w }));
+            }}>{w}px</button>
+          ))}
         </div>
         {compare ? (
           <span className="chip on compare-chip">
@@ -605,6 +835,118 @@ export default function TradingApp() {
             <IconCompare /> <span className="lbl">Compare</span>
           </button>
         )}
+        <div className="menu-anchor">
+          <button type="button" className={`pill-btn ${typeMenu ? "on" : ""}`} onClick={() => setTypeMenu((v) => !v)} data-testid="chart-type" title="Chart type and scale">
+            {CHART_TYPES.find((t) => t.id === chartType)?.label ?? "Type"} ▾
+          </button>
+          {typeMenu && (
+            <div className="type-menu glass" data-testid="chart-type-menu">
+              {CHART_TYPES.map((t) => (
+                <button key={t.id} type="button" className={chartType === t.id ? "on" : ""} onClick={() => { setChartType(t.id); setTypeMenu(false); }}>{t.label}</button>
+              ))}
+              <hr />
+              {(["normal", "log", "percent"] as ScaleMode[]).map((m) => (
+                <button key={m} type="button" className={scaleMode === m ? "on" : ""} onClick={() => { setScaleMode(m); setTypeMenu(false); }}>{m === "normal" ? "Linear" : m === "log" ? "Log" : "Percent"}</button>
+              ))}
+            </div>
+          )}
+        </div>
+        <button type="button" className={`icon-btn ${layoutMode !== 1 ? "on" : ""}`} title="Layout 1/2/4" data-testid="layout-toggle" onClick={() => setLayoutMode((n) => (n === 1 ? 2 : n === 2 ? 4 : 1))}>
+          <IconLayout />
+        </button>
+        <div className="menu-anchor">
+          <button type="button" className={`icon-btn ${layoutMenu ? "on" : ""}`} data-testid="layouts-menu" title="Saved layouts" onClick={() => setLayoutMenu((v) => !v)}>Ly</button>
+          {layoutMenu && (
+            <>
+              <div className="menu-scrim" onClick={() => setLayoutMenu(false)} />
+              <div className="menu glass" data-testid="layouts-panel">
+                <button
+                  type="button"
+                  data-testid="save-layout"
+                  onClick={() => {
+                    const rec = {
+                      id: crypto.randomUUID(),
+                      name: `${symbol} ${interval}`,
+                      at: Date.now(),
+                      snapshot: {
+                        symbol,
+                        interval,
+                        chartType,
+                        scaleMode,
+                        indicators,
+                        extras,
+                        compare,
+                        drawingsMap,
+                        layoutMode,
+                        paneSymbols,
+                        magnet,
+                        showPatterns,
+                        showSR,
+                      },
+                    };
+                    setSavedLayouts((xs) => [...xs, rec]);
+                    setLayoutMenu(false);
+                    pushToast("Layout saved", rec.name);
+                  }}
+                >
+                  Save current layout
+                </button>
+                {savedLayouts.map((l) => (
+                  <div key={l.id} className="toggle-row">
+                    <button
+                      type="button"
+                      data-testid="load-layout"
+                      onClick={() => {
+                        const snap = l.snapshot as {
+                          symbol?: string;
+                          interval?: Interval;
+                          chartType?: ChartType;
+                          scaleMode?: ScaleMode;
+                          indicators?: typeof indicators;
+                          extras?: IndicatorInstance[];
+                          compare?: string | null;
+                          drawingsMap?: typeof drawingsMap;
+                          layoutMode?: LayoutMode;
+                          paneSymbols?: string[];
+                          magnet?: boolean;
+                          showPatterns?: boolean;
+                          showSR?: boolean;
+                        };
+                        if (snap.symbol) setSymbol(snap.symbol);
+                        if (snap.interval) setIntervalTf(snap.interval);
+                        if (snap.chartType) setChartType(snap.chartType);
+                        if (snap.scaleMode) setScaleMode(snap.scaleMode);
+                        if (snap.indicators) setIndicators(snap.indicators);
+                        if (snap.extras) setExtras(normalizeIndicatorItems(snap.extras));
+                        if (snap.compare !== undefined) setCompare(snap.compare);
+                        if (snap.drawingsMap) setDrawingsMap(normalizeDrawingsMap(snap.drawingsMap));
+                        if (snap.layoutMode) setLayoutMode(snap.layoutMode);
+                        if (snap.paneSymbols) setPaneSymbols(snap.paneSymbols);
+                        if (typeof snap.magnet === "boolean") setMagnet(snap.magnet);
+                        if (typeof snap.showPatterns === "boolean") setShowPatterns(snap.showPatterns);
+                        if (typeof snap.showSR === "boolean") setShowSR(snap.showSR);
+                        setLayoutMenu(false);
+                        pushToast("Layout loaded", l.name);
+                      }}
+                    >
+                      {l.name}
+                    </button>
+                    <button type="button" aria-label="Delete layout" onClick={() => setSavedLayouts((xs) => xs.filter((x) => x.id !== l.id))}>
+                      ×
+                    </button>
+                  </div>
+                ))}
+                {!savedLayouts.length && <div className="empty small">No saved layouts yet.</div>}
+              </div>
+            </>
+          )}
+        </div>
+        <button type="button" className={`icon-btn ${showSR ? "on" : ""}`} onClick={() => setShowSR((v) => !v)} data-testid="toggle-sr" title="Auto support / resistance">S/R</button>
+        <button type="button" className={`icon-btn ${showPatterns ? "on" : ""}`} onClick={() => setShowPatterns((v) => !v)} data-testid="toggle-patterns" title="Candlestick patterns">Pat</button>
+        <button type="button" className={`icon-btn ${replayIndex != null ? "on" : ""}`} data-testid="toggle-replay" title="Bar replay" onClick={() => {
+          if (replayIndex == null) { setReplayIndex(850); setReplayPlaying(false); }
+          else { setReplayIndex(null); setReplayPlaying(false); }
+        }}><IconPlay /></button>
         <div className="nav-right">
           <span className={`status ${status}`} title={`Feed: ${status}`}>
             <i /> {status === "live" ? "Live" : status === "loading" ? "Loading" : status === "error" ? "Error" : "Reconnecting"}
@@ -636,7 +978,7 @@ export default function TradingApp() {
           >
             {theme === "light" ? <IconMoon /> : <IconSun />}
           </button>
-          <button className="icon-btn side-toggle" onClick={() => setSideOpen((v) => !v)} aria-label="Watchlist">
+          <button className="icon-btn side-toggle" onClick={() => setSideOpen((v) => !v)} aria-label="Watchlist" data-testid="side-toggle">
             <IconList />
           </button>
         </div>
@@ -707,7 +1049,7 @@ export default function TradingApp() {
                 </button>
               </div>
             )}
-            {ready && (
+            {ready && layoutMode === 1 && (
               <ChartView
                 symbol={symbol}
                 interval={interval}
@@ -725,7 +1067,80 @@ export default function TradingApp() {
                 onLastCandle={onLastCandle}
                 onStatus={setStatus}
                 onHint={setHint}
+                chartType={chartType}
+                scaleMode={scaleMode}
+                extras={extras}
+                magnet={magnet}
+                drawingsHidden={drawingsHidden}
+                drawingsLocked={drawingsLocked}
+                drawStyle={drawStyle}
+                account={paper.account}
+                replayIndex={replayIndex}
+                showPatterns={showPatterns}
+                showSR={showSR}
+                onExportChart={(fn) => { exportRef.current = fn; }}
+                onOpenPaper={(shape) => {
+                  setPaper((p) => {
+                    const next = openFromShape(p, symbol, shape);
+                    save("tv.paper", next);
+                    return next;
+                  });
+                  setSideTab("positions");
+                  setSideOpen(true);
+                  pushToast("Paper position opened", `${shape.side.toUpperCase()} ${symbol}`);
+                }}
               />
+            )}
+            {ready && layoutMode !== 1 && (
+              <div className={`chart-grid g${layoutMode}`} data-testid="chart-grid">
+                {paneSymbols.slice(0, layoutMode).map((sym, i) => (
+                  <div key={`${sym}-${i}`} className={`chart-cell ${i === activePane ? "active" : ""}`} onPointerDown={() => { setActivePane(i); setSymbol(paneSymbols[i]); }}>
+                    <ChartView
+                      symbol={sym}
+                      interval={interval}
+                      theme={theme}
+                      indicators={indicators}
+                      compare={i === 0 ? compare : null}
+                      tool={i === activePane ? tool : "cursor"}
+                      drawings={drawingsMap[sym] ?? EMPTY_DRAWINGS}
+                      alerts={alerts}
+                      onToolDone={onToolDone}
+                      selected={i === activePane ? selected : null}
+                      onSelect={i === activePane ? onSelect : () => {}}
+                      onDrawingsChange={(d) => setDrawingsMap((m) => ({ ...m, [sym]: normalizeDrawings(d) }))}
+                      onCreateAlert={createAlert}
+                      onLastCandle={onLastCandle}
+                      onStatus={i === 0 ? setStatus : () => {}}
+                      onHint={i === activePane ? setHint : () => {}}
+                      chartType={chartType}
+                      scaleMode={scaleMode}
+                      extras={extras}
+                      magnet={magnet}
+                      drawingsHidden={drawingsHidden}
+                      drawingsLocked={drawingsLocked}
+                      drawStyle={drawStyle}
+                      account={paper.account}
+                      showPatterns={showPatterns}
+                      showSR={showSR}
+                      syncTime={syncCross.t}
+                      syncPrice={syncCross.p}
+                      onCrosshair={(t, pr) => setSyncCross({ t, p: pr })}
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+            {replayIndex != null && (
+              <div className="replay-bar glass" data-testid="replay-bar">
+                <button type="button" onClick={() => setReplayIndex((i) => Math.max(0, (i ?? 0) - 1))} aria-label="Step back">‹</button>
+                <button type="button" onClick={() => setReplayPlaying((v) => !v)} data-testid="replay-play">{replayPlaying ? <IconPause /> : <IconPlay />}</button>
+                <button type="button" onClick={() => setReplayIndex((i) => (i ?? 0) + 1)} aria-label="Step forward">›</button>
+                {[0.5, 1, 2, 4].map((sp) => (
+                  <button key={sp} type="button" className={replaySpeed === sp ? "on" : ""} onClick={() => setReplaySpeed(sp)}>{sp}x</button>
+                ))}
+                <span className="muted">bar {replayIndex}</span>
+                <button type="button" onClick={() => { setReplayIndex(null); setReplayPlaying(false); }}>Exit</button>
+              </div>
             )}
             {status === "loading" && <div className="chart-loading">Loading {symbol}…</div>}
             {status === "error" && (
@@ -743,6 +1158,15 @@ export default function TradingApp() {
         {/* ---------- sidebar ---------- */}
         {sideOpen && <div className="side-scrim" onClick={() => setSideOpen(false)} />}
         <aside className={`side glass ${sideOpen ? "open" : ""}`}>
+          <div className="side-tabs" data-testid="side-tabs">
+            <button type="button" className={sideTab === "watch" ? "on" : ""} onClick={() => setSideTab("watch")} data-testid="tab-watchlist">Watchlist</button>
+            <button type="button" className={sideTab === "positions" ? "on" : ""} onClick={() => setSideTab("positions")} data-testid="tab-positions">Positions</button>
+          </div>
+          {sideTab === "positions" && (
+            <PositionsPanel paper={paper} onChange={(next) => { save("tv.paper", next); setPaper(next); }} symbol={symbol} last={ticker?.last} onToast={pushToast} />
+          )}
+          {sideTab === "watch" && (
+          <>
           <div className="side-head">
             <h3>Watchlist</h3>
             <button className="icon-btn" onClick={() => setSearch({ mode: "watchlist", query: "" })} aria-label="Add symbol" title="Add symbol">
@@ -835,6 +1259,8 @@ export default function TradingApp() {
             <span><kbd>Alt</kbd>+<kbd>T</kbd>/<kbd>R</kbd>/<kbd>H</kbd>/<kbd>A</kbd> tools</span>
             <span><kbd>Alt</kbd>+<kbd>M</kbd> maximize · <kbd>Alt</kbd>+<kbd>F</kbd> fullscreen</span>
           </div>
+          </>
+          )}
         </aside>
       </main>
 
@@ -957,6 +1383,28 @@ export default function TradingApp() {
                 </Toggle>
                 <Toggle label="RSI 14" on={indicators.rsi} onClick={() => toggleInd("rsi")} color={COLORS.rsi} />
                 <Toggle label="MACD 12 26 9" on={indicators.macd} onClick={() => toggleInd("macd")} color={COLORS.macd} />
+                <input className="ind-search-input" placeholder="Search indicators…" value={indQuery} onChange={(e) => setIndQuery(e.target.value)} data-testid="ind-search" />
+                <div className="ind-catalog" data-testid="ind-catalog">
+                  {IND_CATALOG.filter((c) => !indQuery || c.name.toLowerCase().includes(indQuery.toLowerCase())).map((cat) => (
+                    <button key={cat.type} type="button" className="mini-btn" onClick={() => setExtras((xs) => [...xs, newIndicator(cat.type)])}>
+                      + {cat.name}
+                    </button>
+                  ))}
+                </div>
+                {extras.map((it) => {
+                  const cat = IND_CATALOG.find((c) => c.type === it.type);
+                  return (
+                    <div key={it.id} className="toggle-row">
+                      <i style={{ background: it.color }} />
+                      <span>{cat?.name ?? it.type}</span>
+                      {cat?.params.map((pr) => (
+                        <PeriodInput key={pr.key} value={it.params[pr.key] ?? pr.min} onChange={(v) => setExtras((xs) => xs.map((x) => x.id === it.id ? { ...x, params: { ...x.params, [pr.key]: v } } : x))} />
+                      ))}
+                      <button className={`switch ${it.visible ? "on" : ""}`} onClick={() => setExtras((xs) => xs.map((x) => x.id === it.id ? { ...x, visible: !x.visible } : x))} role="switch" aria-checked={it.visible} />
+                      <button type="button" className="icon-btn" aria-label="Remove" onClick={() => setExtras((xs) => xs.filter((x) => x.id !== it.id))}><IconX width={13} height={13} /></button>
+                    </div>
+                  );
+                })}
 
                 <div className="fs-sheet-alerts-head">
                   <h4>Price alerts</h4>
@@ -998,6 +1446,8 @@ export default function TradingApp() {
                   ))}
                   {!alerts.length && <div className="empty small">No alerts. Use the bell tool or the field above.</div>}
                 </div>
+                <h3 style={{ margin: "16px 0 8px" }}>Paper positions</h3>
+                <PositionsPanel paper={paper} onChange={(next) => { save("tv.paper", next); setPaper(next); }} symbol={symbol} last={ticker?.last} onToast={pushToast} compact />
               </div>
             </div>
           </div>,

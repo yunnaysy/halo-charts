@@ -1,7 +1,7 @@
 # Halo Charts — TradingView-style charting MVP
 
-A fast, clean crypto charting web app: live Binance candles, indicators, drawings, a watchlist and local price alerts.
-Charts and analysis only. It has **no** brokerage, order entry or trade execution.
+A fast, clean crypto charting web app: live Binance candles, a large drawing and indicator set, multi-chart layouts, paper trading, a watchlist and local price alerts.
+Charts and analysis only. The Positions panel is **paper trading** (local, no real orders, no real money).
 Stack: Next.js 16 (App Router) + TypeScript + [TradingView Lightweight Charts v5](https://github.com/tradingview/lightweight-charts) (Apache-2.0). It costs $0: no API keys, no backend, no database.
 
 ## Run
@@ -48,13 +48,16 @@ Deploy: push to any Git host and import into Vercel (zero config; the page is fu
 ```
 src/app/            layout, page, global styles (design tokens live in globals.css)
 src/components/
-  TradingApp.tsx    app shell: nav, watchlist, alerts, shortcuts, persistence
+  TradingApp.tsx    app shell: nav, watchlist, positions, layouts, shortcuts, persistence
   ChartView.tsx     Lightweight Charts wrapper: series, panes, live feed, drawings, legend
+  PositionsPanel.tsx paper-trading positions and history
   SymbolSearch.tsx  market search modal
 src/lib/
   binance.ts        REST + WebSocket helpers (no key)
-  indicators.ts     SMA, EMA, RSI (Wilder), MACD
-  drawingsPrimitive.ts canvas primitive for trend lines, rays and Fibonacci
+  indicators.ts     SMA, EMA, RSI, MACD, WMA, Bollinger, VWAP, Stochastic, ATR, Ichimoku, SuperTrend, OBV, volume profile, Heikin Ashi
+  paper.ts          paper account, P/L, SL/TP settlement
+  patterns.ts       support/resistance and candlestick patterns
+  drawingsPrimitive.ts canvas primitive for all drawing tools, including long/short positions
 ```
 
 ## Notes
@@ -65,15 +68,11 @@ src/lib/
 
 ## Backlog (next features)
 
-1. **More drawing tools**: parallel channels, rectangles, text notes; magnet to OHLC.
-2. **Indicator engine**: Bollinger Bands, VWAP, Stochastic RSI, ATR, Ichimoku, SuperTrend, volume profile; per-indicator settings dialog and colours; multiple instances.
-3. **Chart types**: Heikin-Ashi, line, area, bars, baseline; log scale toggle; percent and indexed-to-100 modes.
-4. **Server alerts**: persist alerts (Vercel KV/Neon) plus a cron or edge worker for alerts that fire while the tab is closed; email, Telegram and push delivery.
-5. **Accounts and sync**: sign-in, cloud-saved layouts, watchlists, drawings; shareable chart snapshots and links.
-6. **Multi-chart layouts**: 2/4-chart grids with synced crosshair and symbol.
-7. **More markets**: Binance futures (funding, open interest), other exchanges through CCXT-style adapters, stocks/forex through a free-tier provider.
-8. **Screener**: sortable market table (24h change, volume, RSI) with filters, plus a heatmap.
-9. **Replay mode**: bar-by-bar playback for practice.
-10. **Order book / trades tape** side panel from the depth and trade streams (read-only).
-11. **PWA**: installable, offline shell, mobile touch drawing.
-12. **Quality**: Playwright e2e in CI, indicator unit tests, an error boundary and a telemetry hook.
+1. **Server alerts**: persist alerts (Vercel KV/Neon) plus a cron or edge worker for alerts that fire while the tab is closed; email, Telegram and push delivery.
+2. **Accounts and sync**: sign-in, cloud-saved layouts, watchlists, drawings; shareable chart snapshots and links.
+3. **More markets**: Binance futures (funding, open interest), other exchanges through CCXT-style adapters, stocks/forex through a free-tier provider.
+4. **Screener**: sortable market table (24h change, volume, RSI) with filters, plus a heatmap.
+5. **Order book / trades tape** side panel from the depth and trade streams (read-only).
+6. **PWA**: installable, offline shell.
+7. **Quality**: Playwright e2e in CI, indicator unit tests, an error boundary and a telemetry hook.
+8. **Drawing-cross alerts**: fire when price crosses a trend line or level (not just a fixed price).
