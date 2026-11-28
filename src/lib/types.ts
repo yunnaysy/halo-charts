@@ -98,6 +98,8 @@ export interface TrendLine {
   t2: number;
   p2: number;
   style?: DrawStyle;
+  /** Custom Fibonacci levels (fib / fibext only). Falls back to the defaults. */
+  levels?: number[];
 }
 
 export type FibRetracement = TrendLine;
@@ -256,18 +258,47 @@ export function drawingsCount(d: Drawings): number {
   return DRAWING_KEYS.reduce((n, k) => n + d[k].length, 0);
 }
 
+function asStyle(raw: unknown): DrawStyle | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const o = raw as Partial<DrawStyle>;
+  if (typeof o.color !== "string" || typeof o.width !== "number" || !Number.isFinite(o.width)) return undefined;
+  return { color: o.color, width: Math.min(6, Math.max(1, o.width)) };
+}
+
 function asLine(raw: unknown): TrendLine | null {
   if (!raw || typeof raw !== "object") return null;
   const t = raw as Partial<TrendLine>;
   if (![t.t1, t.p1, t.t2, t.p2].every((n) => typeof n === "number" && Number.isFinite(n))) return null;
-  return {
+  const out: TrendLine = {
     id: typeof t.id === "string" && t.id ? t.id : newDrawingId(),
     t1: t.t1!,
     p1: t.p1!,
     t2: t.t2!,
     p2: t.p2!,
-    style: t.style,
+    style: asStyle(t.style),
   };
+  const lv = sanitizeFibLevels(t.levels);
+  if (lv) out.levels = lv;
+  return out;
+}
+
+/** Keep finite, unique, sorted levels in a sane range; null when nothing usable. */
+export function sanitizeFibLevels(raw: unknown): number[] | null {
+  if (!Array.isArray(raw)) return null;
+  const vals = Array.from(
+    new Set(
+      raw
+        .map((x) => (typeof x === "string" ? parseFloat(x) : x))
+        .filter((x): x is number => typeof x === "number" && Number.isFinite(x) && x >= -5 && x <= 10)
+        .map((x) => Math.round(x * 10000) / 10000),
+    ),
+  ).sort((a, b) => a - b);
+  return vals.length ? vals.slice(0, 24) : null;
+}
+
+/** "0, 0.382, 0.618, 1.272" -> [0, 0.382, 0.618, 1.272]. Returns null if nothing valid. */
+export function parseFibLevels(text: string): number[] | null {
+  return sanitizeFibLevels(text.split(/[\s,;]+/).filter(Boolean));
 }
 
 function asId<T extends { id: string }>(raw: unknown, parse: (x: Record<string, unknown>, id: string) => T | null): T | null {
@@ -286,7 +317,7 @@ export function normalizeDrawings(raw: unknown): Drawings {
       if (typeof h === "number" && Number.isFinite(h)) hlines.push({ id: newDrawingId(), price: h });
       else if (h && typeof h === "object" && typeof (h as HLine).price === "number" && Number.isFinite((h as HLine).price)) {
         const id = typeof (h as HLine).id === "string" && (h as HLine).id ? (h as HLine).id : newDrawingId();
-        hlines.push({ id, price: (h as HLine).price, style: (h as HLine).style });
+        hlines.push({ id, price: (h as HLine).price, style: asStyle((h as HLine).style) });
       }
     }
   }
@@ -297,7 +328,7 @@ export function normalizeDrawings(raw: unknown): Drawings {
           asId(x, (o, id) => {
             const n = [o.t1, o.p1, o.t2, o.p2, o.t3, o.p3];
             if (!n.every((v) => typeof v === "number" && Number.isFinite(v))) return null;
-            return { id, t1: n[0] as number, p1: n[1] as number, t2: n[2] as number, p2: n[3] as number, t3: n[4] as number, p3: n[5] as number, style: o.style as DrawStyle | undefined };
+            return { id, t1: n[0] as number, p1: n[1] as number, t2: n[2] as number, p2: n[3] as number, t3: n[4] as number, p3: n[5] as number, style: asStyle(o.style) };
           }),
         )
         .filter(Boolean) as Channel[]
@@ -308,7 +339,7 @@ export function normalizeDrawings(raw: unknown): Drawings {
           asId(x, (o, id) => {
             const n = [o.t1, o.p1, o.t2, o.p2];
             if (!n.every((v) => typeof v === "number" && Number.isFinite(v))) return null;
-            return { id, t1: n[0] as number, p1: n[1] as number, t2: n[2] as number, p2: n[3] as number, style: o.style as DrawStyle | undefined };
+            return { id, t1: n[0] as number, p1: n[1] as number, t2: n[2] as number, p2: n[3] as number, style: asStyle(o.style) };
           }),
         )
         .filter(Boolean) as RectShape[]
@@ -318,7 +349,7 @@ export function normalizeDrawings(raw: unknown): Drawings {
         .map((x) =>
           asId(x, (o, id) => {
             if (typeof o.t !== "number" || typeof o.p !== "number" || typeof o.text !== "string") return null;
-            return { id, t: o.t, p: o.p, text: o.text, style: o.style as DrawStyle | undefined };
+            return { id, t: o.t, p: o.p, text: o.text, style: asStyle(o.style) };
           }),
         )
         .filter(Boolean) as TextNote[]
@@ -329,7 +360,7 @@ export function normalizeDrawings(raw: unknown): Drawings {
           asId(x, (o, id) => {
             const n = [o.t1, o.p1, o.t2, o.p2];
             if (!n.every((v) => typeof v === "number" && Number.isFinite(v))) return null;
-            return { id, t1: n[0] as number, p1: n[1] as number, t2: n[2] as number, p2: n[3] as number, style: o.style as DrawStyle | undefined };
+            return { id, t1: n[0] as number, p1: n[1] as number, t2: n[2] as number, p2: n[3] as number, style: asStyle(o.style) };
           }),
         )
         .filter(Boolean) as MeasureRange[]
@@ -341,7 +372,7 @@ export function normalizeDrawings(raw: unknown): Drawings {
             const side = o.side === "short" ? "short" : o.side === "long" ? "long" : null;
             const n = [o.t1, o.t2, o.entry, o.stop, o.target];
             if (!side || !n.every((v) => typeof v === "number" && Number.isFinite(v))) return null;
-            return { id, side, t1: n[0] as number, t2: n[1] as number, entry: n[2] as number, stop: n[3] as number, target: n[4] as number, style: o.style as DrawStyle | undefined };
+            return { id, side, t1: n[0] as number, t2: n[1] as number, entry: n[2] as number, stop: n[3] as number, target: n[4] as number, style: asStyle(o.style) };
           }),
         )
         .filter(Boolean) as PositionShape[]
@@ -360,7 +391,7 @@ export function normalizeDrawings(raw: unknown): Drawings {
               })
               .filter(Boolean) as { t: number; p: number }[];
             if (points.length < 2) return null;
-            return { id, points, style: o.style as DrawStyle | undefined };
+            return { id, points, style: asStyle(o.style) };
           }),
         )
         .filter(Boolean) as BrushStroke[]
@@ -428,25 +459,67 @@ export const IND_CATALOG: {
   type: IndType;
   name: string;
   pane: "overlay" | "separate";
+  /** Only one instance makes sense (no parameters that would differ). */
+  single?: boolean;
   color: string;
   defaults: Record<string, number>;
   params: { key: string; label: string; min: number; max: number; step?: number }[];
 }[] = [
-  { type: "volume", name: "Volume", pane: "separate", color: "#9CA3AF", defaults: {}, params: [] },
+  { type: "volume", name: "Volume", pane: "separate", single: true, color: "#9CA3AF", defaults: {}, params: [] },
   { type: "sma", name: "SMA", pane: "overlay", color: "#2563EB", defaults: { period: 20 }, params: [{ key: "period", label: "Period", min: 2, max: 400 }] },
   { type: "ema", name: "EMA", pane: "overlay", color: "#9333EA", defaults: { period: 50 }, params: [{ key: "period", label: "Period", min: 2, max: 400 }] },
   { type: "wma", name: "WMA", pane: "overlay", color: "#0EA5E9", defaults: { period: 20 }, params: [{ key: "period", label: "Period", min: 2, max: 400 }] },
   { type: "bb", name: "Bollinger Bands", pane: "overlay", color: "#2563EB", defaults: { period: 20, mult: 2 }, params: [{ key: "period", label: "Period", min: 2, max: 200 }, { key: "mult", label: "StdDev", min: 0.5, max: 6, step: 0.1 }] },
-  { type: "vwap", name: "VWAP", pane: "overlay", color: "#D97706", defaults: {}, params: [] },
+  { type: "vwap", name: "VWAP (daily, UTC)", pane: "overlay", single: true, color: "#D97706", defaults: {}, params: [] },
   { type: "rsi", name: "RSI", pane: "separate", color: "#7E57C2", defaults: { period: 14 }, params: [{ key: "period", label: "Period", min: 2, max: 100 }] },
   { type: "macd", name: "MACD", pane: "separate", color: "#2563EB", defaults: { fast: 12, slow: 26, signal: 9 }, params: [{ key: "fast", label: "Fast", min: 2, max: 50 }, { key: "slow", label: "Slow", min: 3, max: 100 }, { key: "signal", label: "Signal", min: 2, max: 50 }] },
   { type: "stoch", name: "Stochastic", pane: "separate", color: "#7C3AED", defaults: { k: 14, d: 3 }, params: [{ key: "k", label: "%K", min: 2, max: 50 }, { key: "d", label: "%D", min: 1, max: 20 }] },
   { type: "atr", name: "ATR", pane: "separate", color: "#D97706", defaults: { period: 14 }, params: [{ key: "period", label: "Period", min: 2, max: 100 }] },
   { type: "ichimoku", name: "Ichimoku", pane: "overlay", color: "#089981", defaults: { tenkan: 9, kijun: 26, senkou: 52 }, params: [{ key: "tenkan", label: "Tenkan", min: 2, max: 50 }, { key: "kijun", label: "Kijun", min: 2, max: 80 }, { key: "senkou", label: "Senkou B", min: 2, max: 120 }] },
   { type: "supertrend", name: "SuperTrend", pane: "overlay", color: "#089981", defaults: { period: 10, mult: 3 }, params: [{ key: "period", label: "ATR", min: 2, max: 50 }, { key: "mult", label: "Mult", min: 0.5, max: 10, step: 0.1 }] },
-  { type: "vp", name: "Volume Profile", pane: "overlay", color: "#2563EB", defaults: { bins: 24 }, params: [{ key: "bins", label: "Bins", min: 8, max: 60 }] },
-  { type: "obv", name: "OBV", pane: "separate", color: "#0EA5E9", defaults: {}, params: [] },
+  { type: "vp", name: "Volume Profile (visible range)", pane: "overlay", single: true, color: "#2563EB", defaults: { bins: 24 }, params: [{ key: "bins", label: "Bins", min: 8, max: 60 }] },
+  { type: "obv", name: "OBV", pane: "separate", single: true, color: "#0EA5E9", defaults: {}, params: [] },
 ];
+
+/** Identity used to stop exact duplicates (same type and same parameters). */
+export function indicatorKey(i: Pick<IndicatorInstance, "type" | "params">): string {
+  const cat = IND_CATALOG.find((c) => c.type === i.type);
+  if (cat?.single) return i.type;
+  const keys = Object.keys(i.params).sort();
+  return `${i.type}(${keys.map((k) => `${k}=${i.params[k]}`).join(",")})`;
+}
+
+/** Drop exact duplicates, keeping the first occurrence. */
+export function dedupeIndicators(items: IndicatorInstance[]): IndicatorInstance[] {
+  const seen = new Set<string>();
+  return items.filter((i) => {
+    const k = indicatorKey(i);
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+/** Short label like "EMA 50" or "MACD 12 26 9". */
+export function indicatorLabel(i: Pick<IndicatorInstance, "type" | "params">): string {
+  const cat = IND_CATALOG.find((c) => c.type === i.type);
+  const base = cat?.name.replace(/ \(.*\)$/, "") ?? i.type.toUpperCase();
+  const vals = (cat?.params ?? []).map((p) => i.params[p.key]).filter((v) => v !== undefined);
+  return vals.length ? `${base} ${vals.join(" ")}` : base;
+}
+
+/**
+ * One registry: merge the old toggle state (tv.indicators) and the old catalog list (tv.extras)
+ * into a single deduplicated list. Used once on first load after the upgrade.
+ */
+export function migrateIndicators(legacy: unknown, extras: unknown): IndicatorInstance[] {
+  const fromLegacy =
+    legacy && typeof legacy === "object" && "volume" in (legacy as object)
+      ? indicatorsFromLegacy({ ...DEFAULT_INDICATORS, ...(legacy as IndicatorState) })
+      : indicatorsFromLegacy(DEFAULT_INDICATORS);
+  const fromExtras = Array.isArray(extras) ? normalizeIndicatorItems(extras) : [];
+  return dedupeIndicators([...fromLegacy, ...fromExtras]);
+}
 
 export function newIndicator(type: IndType): IndicatorInstance {
   const cat = IND_CATALOG.find((c) => c.type === type)!;
@@ -471,6 +544,17 @@ export function indicatorsFromLegacy(s: IndicatorState): IndicatorInstance[] {
   return items;
 }
 
+export function clampParams(type: IndType, params: Record<string, number>): Record<string, number> {
+  const cat = IND_CATALOG.find((c) => c.type === type);
+  const out: Record<string, number> = {};
+  for (const p of cat?.params ?? []) {
+    const v = Number(params[p.key]);
+    const d = cat!.defaults[p.key] ?? p.min;
+    out[p.key] = Number.isFinite(v) ? Math.min(p.max, Math.max(p.min, v)) : d;
+  }
+  return out;
+}
+
 export function normalizeIndicatorItems(raw: unknown): IndicatorInstance[] {
   if (Array.isArray(raw)) {
     return (raw as unknown[])
@@ -483,7 +567,7 @@ export function normalizeIndicatorItems(raw: unknown): IndicatorInstance[] {
           id: typeof o.id === "string" && o.id ? o.id : newDrawingId(),
           type: o.type,
           visible: o.visible !== false,
-          params: { ...cat.defaults, ...(o.params ?? {}) },
+          params: clampParams(o.type, { ...cat.defaults, ...(o.params ?? {}) }),
           color: typeof o.color === "string" ? o.color : cat.color,
         } satisfies IndicatorInstance;
       })

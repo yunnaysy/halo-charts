@@ -27,32 +27,26 @@ import {
 import {
   BAR_SECONDS,
   fetchKlines,
+  fetchSymbolFilters,
   klineStreamPath,
   parseKlineMsg,
   subscribe,
   type Candle,
   type Interval,
+  type SymbolFilters,
 } from "@/lib/binance";
+import { heikinAshi, volumeProfile } from "@/lib/indicators";
 import {
-  atr,
-  bollinger,
-  ema,
-  heikinAshi,
-  ichimoku,
-  macd,
-  obv,
-  rsi,
-  sma,
-  stochastic,
-  supertrend,
-  volumeProfile,
-  vwap,
-  wma,
-  type MacdResult,
-  type Point,
-} from "@/lib/indicators";
+  computeIndicator,
+  guideLevels,
+  isSeparatePane,
+  panePrecision,
+  plotValueAt,
+  type PlotOutput,
+  type PlotPoint,
+} from "@/lib/indicatorEngine";
 import { detectPatterns, supportResistance } from "@/lib/patterns";
-import { autoTarget, type PaperAccount } from "@/lib/paper";
+import { autoTarget, DEFAULT_FEE_PCT, type PaperAccount } from "@/lib/paper";
 import { fmtCompact, fmtPct, fmtPrice, pricePrecision } from "@/lib/format";
 import type {
   ChartType,
@@ -61,14 +55,13 @@ import type {
   DrawingRef,
   DrawStyle,
   IndicatorInstance,
-  IndicatorState,
   PositionShape,
   PriceAlert,
   ScaleMode,
   Theme,
   Tool,
 } from "@/lib/types";
-import { DEFAULT_STYLE, drawingsCount, newDrawingId, removeDrawing } from "@/lib/types";
+import { DEFAULT_STYLE, drawingsCount, indicatorLabel, newDrawingId, removeDrawing } from "@/lib/types";
 import { DrawingsPrimitive, VolumeProfilePrimitive, type TP } from "@/lib/drawingsPrimitive";
 
 export const COLORS = {
@@ -105,37 +98,34 @@ const THEMES = {
   },
 };
 
-type LineSeriesApi = ISeriesApi<"Line">;
-
 interface SeriesRefs {
   candle: ISeriesApi<"Candlestick"> | null;
-  vol: ISeriesApi<"Histogram"> | null;
-  ma: LineSeriesApi | null;
-  ema: LineSeriesApi | null;
-  rsi: LineSeriesApi | null;
-  macd: LineSeriesApi | null;
-  signal: LineSeriesApi | null;
-  hist: ISeriesApi<"Histogram"> | null;
-  compare: LineSeriesApi | null;
+  compare: ISeriesApi<"Line"> | null;
 }
 
-interface IndData {
-  ma: Point[];
-  ema: Point[];
-  rsi: Point[];
-  macd: MacdResult;
+/** One indicator instance mounted on the chart: its series, pane and last computed plots. */
+interface EngineEntry {
+  id: string;
+  type: IndicatorInstance["type"];
+  pane: number;
+  series: ISeriesApi<SeriesType>[];
+}
+
+/** What the legend needs to know about a mounted indicator (kept in state, not read from refs in render). */
+interface LegendPlot {
+  id: string;
+  type: IndicatorInstance["type"];
+  pane: number;
+  outs: { key: string; color: string; style: PlotOutput["style"] }[];
 }
 
 export interface Legend {
   candle?: Candle;
   prevClose?: number;
-  ma?: number;
-  ema?: number;
-  rsi?: number;
-  macd?: number;
-  signal?: number;
-  hist?: number;
   compare?: number;
+  /** Indicator values at the hovered bar, keyed by instance id, one per plot. */
+  ind?: Record<string, (number | undefined)[]>;
+  plots?: LegendPlot[];
 }
 
 export type FeedStatus = "loading" | "live" | "connecting" | "offline" | "error";
@@ -144,13 +134,15 @@ interface Props {
   symbol: string;
   interval: Interval;
   theme: Theme;
-  indicators: IndicatorState;
+  /** The single indicator registry (see indicatorEngine.ts). */
+  indicators: IndicatorInstance[];
   compare: string | null;
   tool: Tool;
   drawings: Drawings;
   alerts: PriceAlert[];
   onToolDone: () => void;
-  onDrawingsChange: (d: Drawings) => void;
+  /** transient=true while dragging a handle: update without adding an undo step. */
+  onDrawingsChange: (d: Drawings, opts?: { transient?: boolean }) => void;
   onCreateAlert: (price: number) => void;
   onLastCandle: (symbol: string, c: Candle) => void;
   onStatus: (s: FeedStatus) => void;
@@ -159,7 +151,6 @@ interface Props {
   onSelect: (s: DrawingRef | null) => void;
   chartType?: ChartType;
   scaleMode?: ScaleMode;
-  extras?: IndicatorInstance[];
   magnet?: boolean;
   drawingsHidden?: boolean;
   drawingsLocked?: boolean;
@@ -173,10 +164,14 @@ interface Props {
   onCrosshair?: (t?: number, p?: number) => void;
   onExportChart?: (fn: () => void) => void;
   onOpenPaper?: (shape: PositionShape) => void;
+  /** Number of bars available (live buffer, or the frozen snapshot while replaying). */
+  onSeriesLength?: (n: number) => void;
 }
 
 const ts = (t: number) => t as UTCTimestamp;
-const toLine = (p: Point[]) => p.map((x) => ({ time: ts(x.time), value: x.value }));
+const toSer = (p: PlotPoint) =>
+  p.color ? { time: ts(p.time), value: p.value, color: p.color } : { time: ts(p.time), value: p.value };
+const ohlc = (c: Candle[]) => c.map((x) => ({ time: ts(x.time), open: x.open, high: x.high, low: x.low, close: x.close }));
 
 function idxAt<T extends { time: number }>(arr: T[], time: number): number {
   let lo = 0;
@@ -190,47 +185,37 @@ function idxAt<T extends { time: number }>(arr: T[], time: number): number {
   return -1;
 }
 
-const valAt = (arr: Point[], time: number) => {
-  const i = idxAt(arr, time);
-  return i >= 0 ? arr[i].value : undefined;
+const HANDLE_LABEL: Record<string, string> = {
+  p1: "start point",
+  p2: "end point",
+  p3: "channel width",
+  price: "price level",
+  entry: "entry",
+  stop: "stop-loss",
+  target: "take-profit",
 };
 
-const volData = (c: Candle[]) =>
-  c.map((x) => ({
-    time: ts(x.time),
-    value: x.volume,
-    color: x.close >= x.open ? "rgba(8,153,129,0.45)" : "rgba(242,54,69,0.45)",
-  }));
-
-const histColor = (v: number, prev: number | undefined) => {
-  const rising = prev === undefined || v >= prev;
-  if (v >= 0) return rising ? "rgba(8,153,129,0.75)" : "rgba(8,153,129,0.35)";
-  return rising ? "rgba(242,54,69,0.35)" : "rgba(242,54,69,0.75)";
-};
-
-const histData = (h: Point[]) =>
-  h.map((p, i) => ({ time: ts(p.time), value: p.value, color: histColor(p.value, h[i - 1]?.value) }));
-
+const MOUSE_HIT_PX = 16;
+const TOUCH_HIT_PX = 26;
 
 export default function ChartView(props: Props) {
   const { symbol, interval, theme, indicators, compare, tool, drawings, alerts } = props;
   const wrapRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
-  const s = useRef<SeriesRefs>({
-    candle: null,
-    vol: null,
-    ma: null,
-    ema: null,
-    rsi: null,
-    macd: null,
-    signal: null,
-    hist: null,
-    compare: null,
-  });
+  const s = useRef<SeriesRefs>({ candle: null, compare: null });
+  /** Live candle buffer: only the data feed and history loader write here. */
   const candlesRef = useRef<Candle[]>([]);
+  /** Frozen copy taken when replay starts; the live feed never touches it. */
+  const replaySnapRef = useRef<Candle[] | null>(null);
+  /** The prefix of the snapshot currently shown in replay. */
+  const replayViewRef = useRef<Candle[] | null>(null);
   const compareRef = useRef<Candle[]>([]);
-  const indRef = useRef<IndData>({ ma: [], ema: [], rsi: [], macd: { macd: [], signal: [], hist: [] } });
+  const engineRef = useRef<EngineEntry[]>([]);
+  const outsRef = useRef<Record<string, PlotOutput[]>>({});
+  const precisionRef = useRef(2);
+  const filtersRef = useRef<SymbolFilters | null>(null);
+  const vpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const propsRef = useRef(props);
   const keyRef = useRef("");
   const loadingOlderRef = useRef(false);
@@ -241,7 +226,7 @@ export default function ChartView(props: Props) {
   const drawRef = useRef<DrawingsPrimitive | null>(null);
   const gestureRef = useRef<{ pointerId: number; first: boolean; moved: boolean; startX: number; startY: number } | null>(null);
   type HandleWhich = "p1" | "p2" | "p3" | "price" | "entry" | "stop" | "target";
-  const handleDragRef = useRef<{ pointerId: number; kind: DrawingKind; id: string; which: HandleWhich } | null>(null);
+  const handleDragRef = useRef<{ pointerId: number; kind: DrawingKind; id: string; which: HandleWhich; moved: boolean } | null>(null);
   const [handles, setHandles] = useState<{ which: HandleWhich; x: number; y: number }[]>([]);
   const [textDraft, setTextDraft] = useState<{ t: number; p: number; x: number; y: number; value: string } | null>(null);
   const pointsRef = useRef<TP[]>([]);
@@ -255,13 +240,17 @@ export default function ChartView(props: Props) {
   const [paneTops, setPaneTops] = useState<{ key: string; top: number }[]>([]);
   const [dataVersion, setDataVersion] = useState(0);
   const [precision, setPrecision] = useState(2);
+  const [filters, setFilters] = useState<SymbolFilters | null>(null);
+
+  /** Candles the chart is showing: the replay slice while replaying, otherwise the live buffer. */
+  const dispC = (): Candle[] => replayViewRef.current ?? candlesRef.current;
 
   useEffect(() => {
     propsRef.current = props;
   });
 
   const logicalToTime = (l: number | null | undefined): number | undefined => {
-    const c = candlesRef.current;
+    const c = dispC();
     if (l === null || l === undefined || !c.length) return undefined;
     const dur = BAR_SECONDS[propsRef.current.interval];
     if (l < 0) return c[0].time + l * dur;
@@ -291,9 +280,9 @@ export default function ChartView(props: Props) {
     if (price === null) return null;
     const t = logicalToTime(logical as number | null) ?? cLastTime();
     if (t === undefined) return null;
-    let p = price;
+    const p = price;
     if (propsRef.current.magnet) {
-      const c = candlesRef.current;
+      const c = dispC();
       if (c.length) {
         let best = c[0];
         let bd = Math.abs(c[0].time - t);
@@ -323,7 +312,10 @@ export default function ChartView(props: Props) {
     return { t, p };
   };
 
-  const cLastTime = () => candlesRef.current[candlesRef.current.length - 1]?.time;
+  const cLastTime = () => {
+    const c = dispC();
+    return c[c.length - 1]?.time;
+  };
 
   const significant = (a: TP, b: TP) => {
     const pa = drawRef.current?.toXY(a.t, a.p);
@@ -397,25 +389,25 @@ export default function ChartView(props: Props) {
 
   /* ---------------- legend helpers ---------------- */
   const legendAt = useCallback((time?: number): Legend => {
-    const c = candlesRef.current;
+    const c = replayViewRef.current ?? candlesRef.current;
     if (!c.length) return {};
     let i = time === undefined ? c.length - 1 : idxAt(c, time);
     if (i < 0) i = c.length - 1;
     const t = c[i].time;
-    const ind = indRef.current;
+    const ind: Record<string, (number | undefined)[]> = {};
+    const plots: LegendPlot[] = [];
+    for (const e of engineRef.current) {
+      const outs = outsRef.current[e.id] ?? [];
+      ind[e.id] = outs.map((o) => plotValueAt(o.data, t));
+      plots.push({ id: e.id, type: e.type, pane: e.pane, outs: outs.map((o) => ({ key: o.key, color: o.color, style: o.style })) });
+    }
+    const j = idxAt(compareRef.current, t);
     return {
       candle: c[i],
       prevClose: i > 0 ? c[i - 1].close : undefined,
-      ma: valAt(ind.ma, t),
-      ema: valAt(ind.ema, t),
-      rsi: valAt(ind.rsi, t),
-      macd: valAt(ind.macd.macd, t),
-      signal: valAt(ind.macd.signal, t),
-      hist: valAt(ind.macd.hist, t),
-      compare: (() => {
-        const j = idxAt(compareRef.current, t);
-        return j >= 0 ? compareRef.current[j].close : undefined;
-      })(),
+      compare: j >= 0 ? compareRef.current[j].close : undefined,
+      ind,
+      plots,
     };
   }, []);
 
@@ -435,49 +427,197 @@ export default function ChartView(props: Props) {
     );
   }, []);
 
-  /* ---------------- data → series ---------------- */
-  /** Recompute indicators; full=true does setData, otherwise only updates the last bar. */
-  const applyIndicators = useCallback((full: boolean) => {
-    const c = candlesRef.current;
-    const ind = propsRef.current.indicators;
-    const r = s.current;
-    if (!c.length) {
-      indRef.current = { ma: [], ema: [], rsi: [], macd: { macd: [], signal: [], hist: [] } };
-      [r.ma, r.ema, r.rsi, r.macd, r.signal].forEach((x) => x?.setData([]));
-      r.hist?.setData([]);
-      r.vol?.setData([]);
-      return;
-    }
-    const data: IndData = {
-      ma: ind.ma ? sma(c, ind.maPeriod) : [],
-      ema: ind.ema ? ema(c, ind.emaPeriod) : [],
-      rsi: ind.rsi ? rsi(c, 14) : [],
-      macd: ind.macd ? macd(c) : { macd: [], signal: [], hist: [] },
-    };
-    indRef.current = data;
-    const last = <T,>(a: T[]) => a[a.length - 1];
-    const line = (series: LineSeriesApi | null, pts: Point[]) => {
-      if (!series) return;
-      if (full) series.setData(toLine(pts));
-      else if (pts.length) series.update({ time: ts(last(pts).time), value: last(pts).value });
-    };
-    line(r.ma, data.ma);
-    line(r.ema, data.ema);
-    line(r.rsi, data.rsi);
-    line(r.macd, data.macd.macd);
-    line(r.signal, data.macd.signal);
-    if (r.hist) {
-      const h = data.macd.hist;
-      if (full) r.hist.setData(histData(h));
-      else if (h.length) {
-        const p = last(h);
-        r.hist.update({ time: ts(p.time), value: p.value, color: histColor(p.value, h[h.length - 2]?.value) });
+  /* ---------------- data → series (single render pipeline) ---------------- */
+  /** Main price series + the alternate line/area/bar series, from the displayed candles. */
+  const renderMain = useCallback((lastOnly = false) => {
+    const main = s.current.candle;
+    if (!main) return;
+    const c = replayViewRef.current ?? candlesRef.current;
+    const type = propsRef.current.chartType ?? "candles";
+    const vis = type === "heikin" ? heikinAshi(c) : c;
+    const alt = altRef.current;
+    const isBar = !!alt && "thinBars" in (alt.options() as object);
+    if (lastOnly && vis.length) {
+      const k = vis[vis.length - 1];
+      try {
+        main.update({ time: ts(k.time), open: k.open, high: k.high, low: k.low, close: k.close });
+        if (alt && isBar) (alt as ISeriesApi<"Bar">).update({ time: ts(k.time), open: k.open, high: k.high, low: k.low, close: k.close });
+        else if (alt) (alt as ISeriesApi<"Line">).update({ time: ts(k.time), value: k.close });
+        return;
+      } catch {
+        /* fall through to a full setData */
       }
     }
-    if (r.vol) {
-      if (full) r.vol.setData(volData(c));
-      else r.vol.update(volData([last(c)])[0]);
+    const rows = ohlc(vis);
+    main.setData(rows);
+    if (alt && isBar) (alt as ISeriesApi<"Bar">).setData(rows);
+    else if (alt) (alt as ISeriesApi<"Line">).setData(vis.map((x) => ({ time: ts(x.time), value: x.close })));
+  }, []);
+
+  /** Recompute every mounted indicator from the displayed candles. full=false only pushes the last point. */
+  const renderIndicators = useCallback((full: boolean) => {
+    const c = replayViewRef.current ?? candlesRef.current;
+    const insts = propsRef.current.indicators;
+    for (const e of engineRef.current) {
+      const inst = insts.find((i) => i.id === e.id);
+      if (!inst) continue;
+      let outs: PlotOutput[] = [];
+      try {
+        outs = computeIndicator(inst, c);
+      } catch {
+        outs = [];
+      }
+      outsRef.current[e.id] = outs;
+      outs.forEach((o, k) => {
+        const ser = e.series[k];
+        if (!ser) return;
+        const last = o.data[o.data.length - 1];
+        if (!full && last) {
+          try {
+            ser.update(toSer(last) as never);
+            return;
+          } catch {
+            /* out-of-order: fall back to full */
+          }
+        }
+        ser.setData(o.data.map(toSer) as never);
+      });
     }
+  }, []);
+
+  /** Volume profile over the visible range of the displayed candles. */
+  const renderVP = useCallback(() => {
+    const chart = chartRef.current;
+    const vp = vpRef.current;
+    if (!chart || !vp) return;
+    const inst = propsRef.current.indicators.find((i) => i.type === "vp" && i.visible);
+    const c = replayViewRef.current ?? candlesRef.current;
+    if (!inst || !c.length) {
+      vp.update([]);
+      return;
+    }
+    const range = chart.timeScale().getVisibleLogicalRange();
+    const from = range ? Math.max(0, Math.floor(range.from)) : 0;
+    const to = range ? Math.min(c.length, Math.ceil(range.to) + 1) : c.length;
+    vp.update(to > from ? volumeProfile(c.slice(from, to), inst.params.bins || 24) : []);
+  }, []);
+
+  /** Support/resistance lines and candlestick-pattern markers from the displayed candles. */
+  const renderOverlays = useCallback(() => {
+    const candle = s.current.candle;
+    if (!candle) return;
+    const P = propsRef.current;
+    const c = replayViewRef.current ?? candlesRef.current;
+    srLinesRef.current.forEach((l) => {
+      try {
+        candle.removePriceLine(l);
+      } catch {
+        /* */
+      }
+    });
+    srLinesRef.current = [];
+    if (P.showSR && c.length) {
+      for (const lv of supportResistance(c)) {
+        srLinesRef.current.push(
+          candle.createPriceLine({
+            price: lv.price,
+            color: lv.kind === "support" ? "rgba(8,153,129,0.7)" : "rgba(242,54,69,0.7)",
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: lv.kind === "support" ? "S" : "R",
+          }),
+        );
+      }
+    }
+    if (markersRef.current) {
+      markersRef.current.setMarkers(
+        P.showPatterns && c.length
+          ? detectPatterns(c).map((p) => ({
+              time: ts(p.time),
+              position: p.direction === "bear" ? "aboveBar" : "belowBar",
+              color: p.direction === "bear" ? COLORS.down : p.direction === "bull" ? COLORS.up : "#6B6A68",
+              shape: p.direction === "bear" ? "arrowDown" : p.direction === "bull" ? "arrowUp" : "circle",
+              text: p.name,
+            }))
+          : [],
+      );
+    }
+    renderVP();
+  }, [renderVP]);
+
+  /** Everything derived from candles, in one place. Called whenever the displayed data set changes. */
+  const renderAll = useCallback(() => {
+    renderMain();
+    renderIndicators(true);
+    renderOverlays();
+    if (!hoverRef.current) setLegend(legendAt());
+    drawRef.current?.update({});
+  }, [renderMain, renderIndicators, renderOverlays, legendAt]);
+
+  /** (Re)mount indicator series and panes. Called when the set/visibility/colour of indicators changes. */
+  const buildEngine = useCallback(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    for (const e of engineRef.current)
+      for (const ser of e.series) {
+        try {
+          chart.removeSeries(ser);
+        } catch {
+          /* already gone */
+        }
+      }
+    engineRef.current = [];
+    outsRef.current = {};
+    while (chart.panes().length > 1) chart.removePane(chart.panes().length - 1);
+    const prec = precisionRef.current;
+    const keys = ["main"];
+    let paneIdx = 1;
+    for (const inst of propsRef.current.indicators) {
+      if (!inst.visible) continue;
+      const sep = isSeparatePane(inst.type);
+      const pane = sep ? paneIdx : 0;
+      let shapes: PlotOutput[] = [];
+      try {
+        shapes = computeIndicator(inst, []);
+      } catch {
+        shapes = [];
+      }
+      const pp = panePrecision(inst.type, prec);
+      const priceFormat =
+        pp === "volume" ? { type: "volume" as const } : { type: "price" as const, precision: pp, minMove: 1 / 10 ** pp };
+      const series: ISeriesApi<SeriesType>[] = shapes.map((o) =>
+        o.style === "line"
+          ? chart.addSeries(
+              LineSeries,
+              {
+                color: o.color,
+                lineWidth: (o.width ?? 2) as 1 | 2,
+                priceLineVisible: false,
+                lastValueVisible: sep,
+                crosshairMarkerVisible: false,
+                priceFormat,
+              },
+              pane,
+            )
+          : chart.addSeries(HistogramSeries, { priceFormat, priceLineVisible: false, lastValueVisible: o.style === "volume" }, pane),
+      );
+      if (series[0])
+        for (const lvl of guideLevels(inst.type))
+          series[0].createPriceLine({ price: lvl, color: "rgba(107,106,104,0.45)", lineStyle: LineStyle.Dashed, lineWidth: 1, axisLabelVisible: false, title: "" });
+      engineRef.current.push({ id: inst.id, type: inst.type, pane, series });
+      if (sep && series.length) {
+        keys.push(inst.id);
+        paneIdx++;
+      }
+    }
+    paneKeysRef.current = keys;
+    const panes = chart.panes();
+    panes[0]?.setStretchFactor(4);
+    keys.forEach((k, i) => {
+      const type = engineRef.current.find((e) => e.id === k)?.type;
+      if (i > 0) panes[i]?.setStretchFactor(type === "volume" ? 0.9 : 1.2);
+    });
   }, []);
 
   /* ---------------- chart creation (once) ---------------- */
@@ -542,7 +682,7 @@ export default function ChartView(props: Props) {
       borderVisible: false,
     });
     const drawingsPrim = new DrawingsPrimitive(
-      () => candlesRef.current,
+      () => replayViewRef.current ?? candlesRef.current,
       () => BAR_SECONDS[propsRef.current.interval],
     );
     s.current.candle.attachPrimitive(drawingsPrim);
@@ -575,7 +715,7 @@ export default function ChartView(props: Props) {
           const y = candle.priceToCoordinate(h.price);
           if (y == null) continue;
           const dist = Math.abs(y - p.point.y);
-          if (dist <= 16 && (!best || dist < best.dist)) best = { ref: { kind: "hline", id: h.id }, dist };
+          if (dist <= (drawRef.current?.hitPx ?? MOUSE_HIT_PX) && (!best || dist < best.dist)) best = { ref: { kind: "hline", id: h.id }, dist };
         }
       }
       const primHit = drawRef.current?.hitAt(p.point.x, p.point.y);
@@ -585,6 +725,11 @@ export default function ChartView(props: Props) {
     chart.subscribeClick(onClick);
 
     const onRange = (range: LogicalRange | null) => {
+      // Volume profile follows the visible range (debounced).
+      if (vpTimerRef.current) clearTimeout(vpTimerRef.current);
+      vpTimerRef.current = setTimeout(renderVP, 120);
+      // Replay works on a frozen snapshot: never page in more history while replaying.
+      if (replaySnapRef.current) return;
       if (!range || range.from > 40 || loadingOlderRef.current || historyDoneRef.current) return;
       const c = candlesRef.current;
       if (!c.length) return;
@@ -593,18 +738,18 @@ export default function ChartView(props: Props) {
       loadingOlderRef.current = true;
       fetchKlines(sym, iv, { endTime: c[0].time * 1000 - 1 })
         .then((older) => {
-          if (keyRef.current !== key) return;
+          if (keyRef.current !== key || replaySnapRef.current) return;
           const first = candlesRef.current[0]?.time ?? Infinity;
           const add = older.filter((x) => x.time < first);
           if (older.length < 1000) historyDoneRef.current = true;
           if (!add.length) return;
           candlesRef.current = [...add, ...candlesRef.current];
-          s.current.candle?.setData(
-            candlesRef.current.map((x) => ({ time: ts(x.time), open: x.open, high: x.high, low: x.low, close: x.close })),
-          );
-          applyIndicators(true);
+          // One pipeline: candles, alt series, indicators, S/R, patterns, VP and legend all refresh together.
+          renderAll();
+          setDataVersion((v) => v + 1);
+          propsRef.current.onSeriesLength?.(candlesRef.current.length);
         })
-        .catch(() => {})
+        .catch((e) => console.warn("Halo: loading older bars failed", e))
         .finally(() => {
           loadingOlderRef.current = false;
         });
@@ -613,6 +758,11 @@ export default function ChartView(props: Props) {
 
     const ro = new ResizeObserver(() => measurePanes());
     ro.observe(el);
+    // Remember the input type so taps on touch screens get a larger hit area for selection.
+    const onPointerDownCapture = (e: PointerEvent) => {
+      if (drawRef.current) drawRef.current.hitPx = e.pointerType === "touch" || e.pointerType === "pen" ? TOUCH_HIT_PX : MOUSE_HIT_PX;
+    };
+    el.addEventListener("pointerdown", onPointerDownCapture, true);
     const onViewport = () => measurePanes();
     window.addEventListener("resize", onViewport);
     window.addEventListener("orientationchange", onViewport);
@@ -624,6 +774,8 @@ export default function ChartView(props: Props) {
 
     return () => {
       ro.disconnect();
+      el.removeEventListener("pointerdown", onPointerDownCapture, true);
+      if (vpTimerRef.current) clearTimeout(vpTimerRef.current);
       window.removeEventListener("resize", onViewport);
       window.removeEventListener("orientationchange", onViewport);
       document.removeEventListener("fullscreenchange", onViewport);
@@ -636,19 +788,10 @@ export default function ChartView(props: Props) {
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
       chart.remove();
       chartRef.current = null;
-      s.current = {
-        candle: null,
-        vol: null,
-        ma: null,
-        ema: null,
-        rsi: null,
-        macd: null,
-        signal: null,
-        hist: null,
-        compare: null,
-      };
+      engineRef.current = [];
+      s.current = { candle: null, compare: null };
     };
-  }, [applyIndicators, legendAt, measurePanes]);
+  }, [legendAt, measurePanes, renderAll, renderVP]);
 
   /* ---------------- theme ---------------- */
   useEffect(() => {
@@ -675,64 +818,24 @@ export default function ChartView(props: Props) {
     });
   }, [theme]);
 
-  /* ---------------- indicator series layout ---------------- */
-  const { volume, ma, ema: emaOn, rsi: rsiOn, macd: macdOn, maPeriod, emaPeriod } = indicators;
+  /* ---------------- indicator engine ---------------- */
+  // Structure (which series / panes exist) only changes with the set, visibility, colour or precision.
+  const structKey = JSON.stringify(indicators.filter((i) => i.visible).map((i) => [i.id, i.type, i.color]));
+  const paramsKey = JSON.stringify(indicators.map((i) => [i.id, i.params]));
   useEffect(() => {
-    const chart = chartRef.current;
-    const r = s.current;
-    if (!chart) return;
-    const pf = { type: "price" as const, precision, minMove: 1 / 10 ** precision };
-
-    // Overlays on the main pane
-    if (ma && !r.ma)
-      r.ma = chart.addSeries(LineSeries, { color: COLORS.ma, lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, priceFormat: pf }, 0);
-    if (!ma && r.ma) {
-      chart.removeSeries(r.ma);
-      r.ma = null;
-    }
-    if (emaOn && !r.ema)
-      r.ema = chart.addSeries(LineSeries, { color: COLORS.ema, lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, priceFormat: pf }, 0);
-    if (!emaOn && r.ema) {
-      chart.removeSeries(r.ema);
-      r.ema = null;
-    }
-
-    // Sub-panes: rebuild from scratch (cheap, keeps indices consistent)
-    // Remove series explicitly first: removePane alone can leave their time points in the time scale.
-    [r.vol, r.rsi, r.macd, r.signal, r.hist].forEach((x) => x && chart.removeSeries(x));
-    r.vol = r.rsi = r.macd = r.signal = r.hist = null;
-    while (chart.panes().length > 1) chart.removePane(chart.panes().length - 1);
-    const keys = ["main"];
-    let idx = 1;
-    if (volume) {
-      r.vol = chart.addSeries(HistogramSeries, { priceFormat: { type: "volume" }, priceLineVisible: false, lastValueVisible: true }, idx++);
-      keys.push("volume");
-    }
-    if (rsiOn) {
-      r.rsi = chart.addSeries(LineSeries, { color: COLORS.rsi, lineWidth: 2, priceLineVisible: false, crosshairMarkerVisible: false, priceFormat: { type: "price", precision: 2, minMove: 0.01 } }, idx);
-      for (const lvl of [70, 30])
-        r.rsi.createPriceLine({ price: lvl, color: "rgba(126,87,194,0.45)", lineStyle: LineStyle.Dashed, lineWidth: 1, axisLabelVisible: false, title: "" });
-      idx++;
-      keys.push("rsi");
-    }
-    if (macdOn) {
-      const mpf = { type: "price" as const, precision: Math.max(2, precision), minMove: 1 / 10 ** Math.max(2, precision) };
-      r.hist = chart.addSeries(HistogramSeries, { priceLineVisible: false, lastValueVisible: false, priceFormat: mpf }, idx);
-      r.macd = chart.addSeries(LineSeries, { color: COLORS.macd, lineWidth: 2, priceLineVisible: false, crosshairMarkerVisible: false, priceFormat: mpf }, idx);
-      r.signal = chart.addSeries(LineSeries, { color: COLORS.signal, lineWidth: 2, priceLineVisible: false, crosshairMarkerVisible: false, priceFormat: mpf }, idx);
-      idx++;
-      keys.push("macd");
-    }
-    paneKeysRef.current = keys;
-    const panes = chart.panes();
-    panes[0]?.setStretchFactor(4);
-    keys.forEach((k, i) => {
-      if (i > 0) panes[i]?.setStretchFactor(k === "volume" ? 0.9 : 1.2);
-    });
-    applyIndicators(true);
-    setLegend(legendAt());
+    precisionRef.current = precision;
+    buildEngine();
+    renderIndicators(true);
+    renderVP();
+    if (!hoverRef.current) setLegend(legendAt());
     requestAnimationFrame(measurePanes);
-  }, [volume, ma, emaOn, rsiOn, macdOn, maPeriod, emaPeriod, precision, applyIndicators, legendAt, measurePanes]);
+  }, [structKey, precision, buildEngine, renderIndicators, renderVP, legendAt, measurePanes]);
+
+  useEffect(() => {
+    renderIndicators(true);
+    renderVP();
+    if (!hoverRef.current) setLegend(legendAt());
+  }, [paramsKey, renderIndicators, renderVP, legendAt]);
 
   /* ---------------- data feed ---------------- */
   useEffect(() => {
@@ -744,26 +847,42 @@ export default function ChartView(props: Props) {
     historyDoneRef.current = false;
     loadingOlderRef.current = false;
     candlesRef.current = [];
-    candle.setData([]);
-    applyIndicators(true);
+    replaySnapRef.current = null;
+    replayViewRef.current = null;
+    renderAll();
     setLegend({});
     propsRef.current.onStatus("loading");
     const ac = new AbortController();
     let unsub: (() => void) | null = null;
+
+    const applyPrecision = (prec: number) => {
+      const p = Math.max(0, Math.min(8, prec));
+      candle.applyOptions({ priceFormat: { type: "price", precision: p, minMove: 1 / 10 ** p } });
+      altRef.current?.applyOptions({ priceFormat: { type: "price", precision: p, minMove: 1 / 10 ** p } });
+      precisionRef.current = p;
+      setPrecision(p);
+    };
+    // Exchange trading rules: tick size drives price precision and paper-trade rounding.
+    filtersRef.current = null;
+    setFilters(null);
+    fetchSymbolFilters(symbol).then((f) => {
+      if (keyRef.current !== key || !f) return;
+      filtersRef.current = f;
+      setFilters(f);
+      applyPrecision(f.pricePrecision);
+    });
 
     fetchKlines(symbol, interval, { signal: ac.signal })
       .then((c) => {
         if (keyRef.current !== key) return;
         candlesRef.current = c;
         historyDoneRef.current = c.length < 1000;
-        const prec = pricePrecision(c[c.length - 1]?.close ?? 1);
-        candle.applyOptions({ priceFormat: { type: "price", precision: prec, minMove: 1 / 10 ** prec } });
-        setPrecision(prec);
-        candle.setData(c.map((x) => ({ time: ts(x.time), open: x.open, high: x.high, low: x.low, close: x.close })));
-        applyIndicators(true);
+        applyPrecision(filtersRef.current?.pricePrecision ?? pricePrecision(c[c.length - 1]?.close ?? 1));
+        renderAll();
         chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, c.length - 160), to: c.length + 8 });
         setLegend(legendAt());
         setDataVersion((v) => v + 1);
+        propsRef.current.onSeriesLength?.(c.length);
         if (c.length) propsRef.current.onLastCandle(symbol, c[c.length - 1]);
 
         unsub = subscribe(
@@ -774,13 +893,23 @@ export default function ChartView(props: Props) {
             const arr = candlesRef.current;
             if (!k || !arr.length) return;
             const last = arr[arr.length - 1];
+            let isNew = false;
             if (k.time === last.time) arr[arr.length - 1] = k;
-            else if (k.time > last.time) arr.push(k);
-            else return;
-            candle.update({ time: ts(k.time), open: k.open, high: k.high, low: k.low, close: k.close });
-            applyIndicators(false);
-            if (!hoverRef.current) setLegend(legendAt());
+            else if (k.time > last.time) {
+              arr.push(k);
+              isNew = true;
+            } else return;
+            // Paper trading and alerts always follow the live market.
             propsRef.current.onLastCandle(symbol, k);
+            // Replay isolation: the live buffer keeps updating, but nothing on screen changes.
+            if (replaySnapRef.current) return;
+            renderMain(true);
+            renderIndicators(false);
+            if (isNew) {
+              renderOverlays();
+              propsRef.current.onSeriesLength?.(arr.length);
+            }
+            if (!hoverRef.current) setLegend(legendAt());
           },
           (st) => propsRef.current.onStatus(st),
         );
@@ -790,10 +919,12 @@ export default function ChartView(props: Props) {
       });
 
     return () => {
+      // Invalidate any in-flight responses (klines, older history, exchange filters) for this feed.
+      if (keyRef.current === key) keyRef.current = "";
       ac.abort();
       unsub?.();
     };
-  }, [symbol, interval, applyIndicators, legendAt]);
+  }, [symbol, interval, legendAt, renderAll, renderMain, renderIndicators, renderOverlays]);
 
   /* ---------------- compare symbol ---------------- */
   useEffect(() => {
@@ -880,11 +1011,12 @@ export default function ChartView(props: Props) {
       fibFill: theme === "dark" ? "rgba(231,229,228,0.12)" : "rgba(28,25,23,0.07)",
       selectedId: props.selected && props.selected.kind !== "hline" ? props.selected.id : null,
       hidden: !!props.drawingsHidden,
-      account: props.account ?? { balance: 10000, riskPct: 1 },
-      tickSize: 1 / 10 ** precision,
+      account: props.account ?? { balance: 10000, riskPct: 1, feePct: DEFAULT_FEE_PCT, slippagePct: 0 },
+      tickSize: filters?.tickSize ?? 1 / 10 ** precision,
+      filters,
     });
     requestAnimationFrame(layoutHandles);
-  }, [drawings, alerts, symbol, theme, dataVersion, props.selected, props.drawingsHidden, props.account, props.drawStyle, precision]);
+  }, [drawings, alerts, symbol, theme, dataVersion, props.selected, props.drawingsHidden, props.account, props.drawStyle, precision, filters]);
 
   /* ---------------- tool changes ---------------- */
   useEffect(() => {
@@ -1005,7 +1137,11 @@ export default function ChartView(props: Props) {
     const tp = eventToTP(e.clientX, e.clientY);
     if (!tp) return;
     e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* synthetic or already-released pointer */
+    }
     const tool = propsRef.current.tool;
     if (tool === "hline" || tool === "alert") {
       gestureRef.current = { pointerId: e.pointerId, first: true, moved: false, startX: e.clientX, startY: e.clientY };
@@ -1169,8 +1305,12 @@ export default function ChartView(props: Props) {
     if (propsRef.current.drawingsLocked) return;
     const sel = propsRef.current.selected;
     if (!sel) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    handleDragRef.current = { pointerId: e.pointerId, kind: sel.kind, id: sel.id, which };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* synthetic or already-released pointer */
+    }
+    handleDragRef.current = { pointerId: e.pointerId, kind: sel.kind, id: sel.id, which, moved: false };
   };
 
   const onHandlePointerMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
@@ -1178,7 +1318,11 @@ export default function ChartView(props: Props) {
     if (!d || d.pointerId !== e.pointerId) return;
     const tp = eventToTP(e.clientX, e.clientY);
     if (!tp) return;
-    const P = propsRef.current;
+    const P0 = propsRef.current;
+    // First move of a drag records one undo step; the rest of the drag is transient.
+    const transient = d.moved;
+    d.moved = true;
+    const P = { ...P0, onDrawingsChange: (next: Drawings) => P0.onDrawingsChange(next, { transient }) };
     if (d.kind === "hline") {
       P.onDrawingsChange({ ...P.drawings, hlines: P.drawings.hlines.map((h) => (h.id === d.id ? { ...h, price: tp.p } : h)) });
       return;
@@ -1278,136 +1422,37 @@ export default function ChartView(props: Props) {
     } else if (type === "bars") {
       altRef.current = chart.addSeries(BarSeries, { upColor: COLORS.up, downColor: COLORS.down, thinBars: false, openVisible: true }, 0);
     }
-    const vis = (() => {
-      let c = candlesRef.current;
-      const idx = props.replayIndex;
-      if (idx != null) c = c.slice(0, Math.max(1, Math.min(c.length, idx + 1)));
-      if (type === "heikin") c = heikinAshi(c);
-      return c;
-    })();
-    if (vis.length) {
-      main.setData(vis.map((x) => ({ time: ts(x.time), open: x.open, high: x.high, low: x.low, close: x.close })));
-      const alt = altRef.current;
-      if (alt && "thinBars" in (alt.options() as object)) {
-        (alt as ISeriesApi<"Bar">).setData(vis.map((x) => ({ time: ts(x.time), open: x.open, high: x.high, low: x.low, close: x.close })));
-      } else if (alt) {
-        (alt as ISeriesApi<"Line">).setData(vis.map((x) => ({ time: ts(x.time), value: x.close })));
-      }
-    }
-  }, [props.chartType, props.replayIndex, dataVersion]);
+    renderMain();
+  }, [props.chartType, renderMain]);
 
-  const extraRef = useRef<ISeriesApi<SeriesType>[]>([]);
+  /* ---------------- bar replay (isolated) ---------------- */
   useEffect(() => {
-    const chart = chartRef.current;
-    if (!chart) return;
-    extraRef.current.forEach((x) => {
-      try { chart.removeSeries(x); } catch { /* */ }
-    });
-    extraRef.current = [];
-    const items = (props.extras ?? []).filter((i) => i.visible);
-    let c = candlesRef.current;
     const idx = props.replayIndex;
-    if (idx != null) c = c.slice(0, Math.max(1, Math.min(c.length, idx + 1)));
-    if (!c.length) return;
-    const line = (color: string, pane = 0) => {
-      const ser = chart.addSeries(LineSeries, { color, lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }, pane);
-      extraRef.current.push(ser);
-      return ser;
-    };
-    let pane = chart.panes().length;
-    for (const it of items) {
-      if (it.type === "sma") line(it.color).setData(toLine(sma(c, it.params.period || 20)));
-      else if (it.type === "ema") line(it.color).setData(toLine(ema(c, it.params.period || 50)));
-      else if (it.type === "wma") line(it.color).setData(toLine(wma(c, it.params.period || 20)));
-      else if (it.type === "vwap") line(it.color).setData(toLine(vwap(c)));
-      else if (it.type === "bb") {
-        const b = bollinger(c, it.params.period || 20, it.params.mult || 2);
-        line(it.color).setData(toLine(b.mid));
-        line(it.color).setData(toLine(b.upper));
-        line(it.color).setData(toLine(b.lower));
-      } else if (it.type === "ichimoku") {
-        const ic = ichimoku(c, it.params.tenkan || 9, it.params.kijun || 26, it.params.senkou || 52);
-        line("#2563EB").setData(toLine(ic.tenkan));
-        line("#E11D48").setData(toLine(ic.kijun));
-        line("rgba(8,153,129,0.8)").setData(toLine(ic.spanA));
-        line("rgba(242,54,69,0.8)").setData(toLine(ic.spanB));
-        line("#6B6A68").setData(toLine(ic.chikou));
-      } else if (it.type === "supertrend") {
-        const st = supertrend(c, it.params.period || 10, it.params.mult || 3);
-        line(it.color).setData(toLine(st.line));
-      } else if (it.type === "vp") {
-        const range = chart.timeScale().getVisibleLogicalRange();
-        const from = range ? Math.max(0, Math.floor(range.from)) : 0;
-        const to = range ? Math.min(c.length, Math.ceil(range.to)) : c.length;
-        vpRef.current?.update(volumeProfile(c.slice(from, to), it.params.bins || 24));
-      } else if (it.type === "rsi") {
-        const ser = line(it.color, pane++);
-        ser.applyOptions({ priceFormat: { type: "price", precision: 2, minMove: 0.01 } });
-        ser.setData(toLine(rsi(c, it.params.period || 14)));
-      } else if (it.type === "stoch") {
-        const p = pane++;
-        const st = stochastic(c, it.params.k || 14, it.params.d || 3);
-        line(it.color, p).setData(toLine(st.k));
-        line("#E11D48", p).setData(toLine(st.d));
-      } else if (it.type === "atr") {
-        line(it.color, pane++).setData(toLine(atr(c, it.params.period || 14)));
-      } else if (it.type === "obv") {
-        line(it.color, pane++).setData(toLine(obv(c)));
-      } else if (it.type === "macd") {
-        const p = pane++;
-        const m = macd(c, it.params.fast || 12, it.params.slow || 26, it.params.signal || 9);
-        const hist = chart.addSeries(HistogramSeries, { priceLineVisible: false, lastValueVisible: false }, p);
-        extraRef.current.push(hist);
-        hist.setData(histData(m.hist));
-        line(it.color, p).setData(toLine(m.macd));
-        line("#E11D48", p).setData(toLine(m.signal));
+    if (idx == null) {
+      if (replaySnapRef.current) {
+        replaySnapRef.current = null;
+        replayViewRef.current = null;
+        renderAll();
+        setDataVersion((v) => v + 1);
+        propsRef.current.onSeriesLength?.(candlesRef.current.length);
       }
+      return;
     }
-    if (!items.some((i) => i.type === "vp")) vpRef.current?.update([]);
-    requestAnimationFrame(measurePanes);
-    return () => {
-      extraRef.current.forEach((x) => {
-        try { chart.removeSeries(x); } catch { /* */ }
-      });
-      extraRef.current = [];
-    };
-  }, [props.extras, props.replayIndex, dataVersion, precision, theme, measurePanes]);
+    if (!replaySnapRef.current) {
+      if (!candlesRef.current.length) return;
+      replaySnapRef.current = candlesRef.current.slice();
+      propsRef.current.onSeriesLength?.(replaySnapRef.current.length);
+    }
+    const snap = replaySnapRef.current;
+    const n = Math.max(1, Math.min(snap.length, idx + 1));
+    replayViewRef.current = snap.slice(0, n);
+    renderAll();
+    setDataVersion((v) => v + 1);
+  }, [props.replayIndex, renderAll]);
 
   useEffect(() => {
-    const candle = s.current.candle;
-    if (!candle) return;
-    srLinesRef.current.forEach((l) => {
-      try { candle.removePriceLine(l); } catch { /* */ }
-    });
-    srLinesRef.current = [];
-    if (props.showSR) {
-      for (const lv of supportResistance(candlesRef.current)) {
-        srLinesRef.current.push(
-          candle.createPriceLine({
-            price: lv.price,
-            color: lv.kind === "support" ? "rgba(8,153,129,0.7)" : "rgba(242,54,69,0.7)",
-            lineWidth: 1,
-            lineStyle: LineStyle.Dashed,
-            axisLabelVisible: true,
-            title: lv.kind === "support" ? "S" : "R",
-          }),
-        );
-      }
-    }
-    if (markersRef.current) {
-      if (props.showPatterns) {
-        markersRef.current.setMarkers(
-          detectPatterns(candlesRef.current).map((p) => ({
-            time: ts(p.time),
-            position: p.direction === "bear" ? "aboveBar" : "belowBar",
-            color: p.direction === "bear" ? COLORS.down : p.direction === "bull" ? COLORS.up : "#6B6A68",
-            shape: p.direction === "bear" ? "arrowDown" : p.direction === "bull" ? "arrowUp" : "circle",
-            text: p.name,
-          })),
-        );
-      } else markersRef.current.setMarkers([]);
-    }
-  }, [props.showSR, props.showPatterns, dataVersion, symbol]);
+    renderOverlays();
+  }, [props.showSR, props.showPatterns, renderOverlays]);
 
   useEffect(() => {
     props.onExportChart?.(() => {
@@ -1449,6 +1494,9 @@ export default function ChartView(props: Props) {
       className={`chart-wrap ${tool !== "cursor" ? "is-drawing" : ""}`}
       data-testid="chart-wrap"
       data-ready={dataVersion > 0 ? "true" : "false"}
+      data-version={dataVersion}
+      data-replay={props.replayIndex != null ? "true" : "false"}
+      data-panes={paneTops.length}
       data-drawing-count={drawingsCount(drawings)}
       data-trend-count={drawings.trends.length}
       data-ray-count={drawings.rays.length}
@@ -1480,7 +1528,8 @@ export default function ChartView(props: Props) {
             className="draw-handle"
             data-testid={`draw-handle-${h.which}`}
             style={{ left: h.x, top: h.y }}
-            aria-label={`Move ${h.which}`}
+            aria-label={`Drag to move ${HANDLE_LABEL[h.which]}`}
+            title={HANDLE_LABEL[h.which]}
             onPointerDown={(e) => onHandlePointerDown(e, h.which)}
             onPointerMove={onHandlePointerMove}
             onPointerUp={onHandlePointerUp}
@@ -1497,6 +1546,7 @@ export default function ChartView(props: Props) {
             top: Math.min(...handles.map((h) => h.y)) - 28,
           }}
           aria-label="Delete drawing"
+          title="Delete drawing (Del)"
           onClick={() => {
             const sel = props.selected;
             if (!sel || props.drawingsLocked) return;
@@ -1566,45 +1616,55 @@ export default function ChartView(props: Props) {
             </span>
           )}
         </div>
-        {ma && (
-          <div className="legend-row small">
-            <i style={{ background: COLORS.ma }} /> MA {maPeriod} <b style={{ color: COLORS.ma }}>{fmtPrice(legend.ma, precision)}</b>
-          </div>
-        )}
-        {emaOn && (
-          <div className="legend-row small">
-            <i style={{ background: COLORS.ema }} /> EMA {emaPeriod} <b style={{ color: COLORS.ema }}>{fmtPrice(legend.ema, precision)}</b>
-          </div>
-        )}
+        {(legend.plots ?? [])
+          .filter((e) => e.pane === 0 && e.outs.length)
+          .map((e) => {
+            const inst = indicators.find((i) => i.id === e.id);
+            if (!inst) return null;
+            const vals = legend.ind?.[e.id] ?? [];
+            return (
+              <div className="legend-row small" key={e.id} data-testid={`legend-${inst.type}`}>
+                <i style={{ background: inst.color }} /> {indicatorLabel(inst)}
+                {e.outs.map((o, k) => (
+                  <b key={o.key} style={{ color: o.color.startsWith("rgba") ? undefined : o.color }}>
+                    {fmtPrice(vals[k], precision)}
+                  </b>
+                ))}
+              </div>
+            );
+          })}
         {compare && (
           <div className="legend-row small">
             <i style={{ background: COLORS.compare }} /> {compare} <b style={{ color: COLORS.compare }}>{fmtPrice(legend.compare)}</b>
           </div>
         )}
       </div>
-      {volume && topOf("volume") !== undefined && (
-        <div className="legend pane-legend" style={{ top: topOf("volume")! + 6 }}>
-          <div className="legend-row small">
-            Vol <b className={tone}>{fmtCompact(c?.volume)}</b>
-          </div>
-        </div>
-      )}
-      {rsiOn && topOf("rsi") !== undefined && (
-        <div className="legend pane-legend" style={{ top: topOf("rsi")! + 6 }}>
-          <div className="legend-row small">
-            RSI 14 <b style={{ color: COLORS.rsi }}>{legend.rsi?.toFixed(2) ?? "—"}</b>
-          </div>
-        </div>
-      )}
-      {macdOn && topOf("macd") !== undefined && (
-        <div className="legend pane-legend" style={{ top: topOf("macd")! + 6 }}>
-          <div className="legend-row small">
-            MACD 12 26 9 <b style={{ color: COLORS.macd }}>{fmtPrice(legend.macd, Math.max(2, precision))}</b>
-            <b style={{ color: COLORS.signal }}>{fmtPrice(legend.signal, Math.max(2, precision))}</b>
-            <b className={(legend.hist ?? 0) >= 0 ? "up" : "down"}>{fmtPrice(legend.hist, Math.max(2, precision))}</b>
-          </div>
-        </div>
-      )}
+      {(legend.plots ?? [])
+        .filter((e) => e.pane > 0)
+        .map((e) => {
+          const inst = indicators.find((i) => i.id === e.id);
+          const top = topOf(e.id);
+          if (!inst || top === undefined) return null;
+          const vals = legend.ind?.[e.id] ?? [];
+          const pp = panePrecision(inst.type, precision);
+          const fmt = (v: number | undefined) => (pp === "volume" ? fmtCompact(v) : fmtPrice(v, pp));
+          return (
+            <div className="legend pane-legend" style={{ top: top + 6 }} key={e.id} data-testid={`pane-legend-${inst.type}`}>
+              <div className="legend-row small">
+                {inst.type === "volume" ? "Vol" : indicatorLabel(inst)}
+                {e.outs.map((o, k) => (
+                  <b
+                    key={o.key}
+                    className={o.style !== "line" ? ((vals[k] ?? 0) >= 0 && (inst.type !== "volume" || tone === "up") ? "up" : "down") : undefined}
+                    style={o.style === "line" ? { color: o.color } : undefined}
+                  >
+                    {fmt(vals[k])}
+                  </b>
+                ))}
+              </div>
+            </div>
+          );
+        })}
     </div>
   );
 }

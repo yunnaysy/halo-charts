@@ -230,3 +230,85 @@ export function parseKlineMsg(m: unknown): Candle | null {
 export function splitPair(symbol: string) {
   return splitSymbol(symbol);
 }
+
+/** Exchange trading rules for one symbol (from /api/v3/exchangeInfo filters). */
+export interface SymbolFilters {
+  symbol: string;
+  tickSize: number;
+  stepSize: number;
+  minQty: number;
+  minNotional: number;
+  /** Decimal places implied by tickSize. */
+  pricePrecision: number;
+  /** Decimal places implied by stepSize. */
+  qtyPrecision: number;
+}
+
+/** Number of decimals in a filter step like "0.00010000" -> 4. */
+export function stepDecimals(step: string | number): number {
+  const s = typeof step === "number" ? step.toFixed(12) : step;
+  const [, frac = ""] = s.split(".");
+  const trimmed = frac.replace(/0+$/, "");
+  return trimmed.length;
+}
+
+const filterCache = new Map<string, SymbolFilters>();
+const filterInflight = new Map<string, Promise<SymbolFilters | null>>();
+
+export function cachedSymbolFilters(symbol: string): SymbolFilters | null {
+  return filterCache.get(symbol.toUpperCase()) ?? null;
+}
+
+export async function fetchSymbolFilters(symbol: string): Promise<SymbolFilters | null> {
+  const sym = symbol.toUpperCase();
+  const hit = filterCache.get(sym);
+  if (hit) return hit;
+  const pending = filterInflight.get(sym);
+  if (pending) return pending;
+  const job = (async () => {
+    try {
+      const raw = await getJSON<{
+        symbols?: { symbol: string; filters: { filterType: string; [k: string]: unknown }[] }[];
+      }>(`/api/v3/exchangeInfo?symbol=${encodeURIComponent(sym)}`);
+      const s = raw.symbols?.find((x) => x.symbol === sym);
+      if (!s) return null;
+      const f = (t: string) => s.filters.find((x) => x.filterType === t);
+      const price = f("PRICE_FILTER");
+      const lot = f("LOT_SIZE");
+      const notional = f("NOTIONAL") ?? f("MIN_NOTIONAL");
+      const tickStr = String(price?.tickSize ?? "0.01");
+      const stepStr = String(lot?.stepSize ?? "0.00001");
+      const out: SymbolFilters = {
+        symbol: sym,
+        tickSize: parseFloat(tickStr) || 0.01,
+        stepSize: parseFloat(stepStr) || 0.00001,
+        minQty: parseFloat(String(lot?.minQty ?? "0")) || 0,
+        minNotional: parseFloat(String(notional?.minNotional ?? "0")) || 0,
+        pricePrecision: stepDecimals(tickStr),
+        qtyPrecision: stepDecimals(stepStr),
+      };
+      filterCache.set(sym, out);
+      return out;
+    } catch {
+      return null;
+    } finally {
+      filterInflight.delete(sym);
+    }
+  })();
+  filterInflight.set(sym, job);
+  return job;
+}
+
+/** Round a price to the exchange tick (nearest). */
+export function roundToTick(price: number, tick: number): number {
+  if (!(tick > 0) || !Number.isFinite(price)) return price;
+  const d = stepDecimals(tick);
+  return Number((Math.round(price / tick) * tick).toFixed(d));
+}
+
+/** Floor a quantity to the exchange lot step (never rounds up the risk). */
+export function floorToStep(qty: number, step: number): number {
+  if (!(step > 0) || !Number.isFinite(qty)) return qty;
+  const d = stepDecimals(step);
+  return Number((Math.floor(qty / step + 1e-9) * step).toFixed(d));
+}

@@ -251,8 +251,8 @@ export function supertrend(c: Candle[], period = 10, mult = 3): SuperTrendResult
     const av = atrAt.get(c[i].time);
     if (av === undefined) continue;
     const mid = (c[i].high + c[i].low) / 2;
-    let upper = mid + mult * av;
-    let lower = mid - mult * av;
+    const upper = mid + mult * av;
+    const lower = mid - mult * av;
     let d = prevDir;
     if (prev) {
       if (c[i].close > prev && prevDir < 0) d = 1;

@@ -11,7 +11,8 @@ import type {
 } from "lightweight-charts";
 import type { Candle } from "./binance";
 import type { PaperAccount } from "./paper";
-import { positionMetrics } from "./paper";
+import { DEFAULT_FEE_PCT, positionMetrics } from "./paper";
+import type { SymbolFilters } from "./binance";
 import {
   FIB_EXT_LEVELS,
   FIB_LEVELS,
@@ -120,8 +121,12 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
   labelColor = "#1C1917";
   fibFill = "rgba(28,25,23,0.07)";
   hidden = false;
-  account: PaperAccount = { balance: 10000, riskPct: 1 };
+  account: PaperAccount = { balance: 10000, riskPct: 1, feePct: DEFAULT_FEE_PCT, slippagePct: 0 };
   tickSize = 0.01;
+  /** Binance LOT_SIZE etc. for the active symbol, when known. */
+  filters: SymbolFilters | null = null;
+  /** Hit tolerance in px; ChartView raises it for touch input. */
+  hitPx = HIT_PX;
   private chart: IChartApi | null = null;
   private series: ISeriesApi<SeriesType> | null = null;
   private requestUpdate: (() => void) | null = null;
@@ -154,7 +159,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
     patch: Partial<
       Pick<
         DrawingsPrimitive,
-        "drawings" | "preview" | "selectedId" | "color" | "labelColor" | "fibFill" | "hidden" | "account" | "tickSize"
+        "drawings" | "preview" | "selectedId" | "color" | "labelColor" | "fibFill" | "hidden" | "account" | "tickSize" | "filters"
       >
     >,
   ) {
@@ -194,7 +199,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
     if (this.hidden) return null;
     let best: DrawingHit | null = null;
     const consider = (kind: DrawingKind, id: string, dist: number) => {
-      if (dist > HIT_PX) return;
+      if (dist > this.hitPx) return;
       if (!best || dist < best.dist) best = { kind, id, dist };
     };
     const { width, height } = this.paneSize;
@@ -215,8 +220,8 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       const b = this.toXY(ln.t2, ln.p2);
       if (a && b) consider("arrow", ln.id, distSeg(x, y, a[0], a[1], b[0], b[1]));
     }
-    for (const fb of this.drawings.fibs) consider("fib", fb.id, this.fibDistance(fb, x, y, FIB_LEVELS as unknown as number[]));
-    for (const fb of this.drawings.fibexts) consider("fibext", fb.id, this.fibDistance(fb, x, y, FIB_EXT_LEVELS as unknown as number[]));
+    for (const fb of this.drawings.fibs) consider("fib", fb.id, this.fibDistance(fb, x, y, fb.levels ?? (FIB_LEVELS as unknown as number[])));
+    for (const fb of this.drawings.fibexts) consider("fibext", fb.id, this.fibDistance(fb, x, y, fb.levels ?? (FIB_EXT_LEVELS as unknown as number[])));
     for (const ch of this.drawings.channels) {
       const a = this.toXY(ch.t1, ch.p1);
       const b = this.toXY(ch.t2, ch.p2);
@@ -546,7 +551,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
         const x2 = Math.max(a[0], b[0]);
         const w = Math.max(40, x2 - x1);
         const hi = !isPreview && p.id === selected;
-        const m = positionMetrics(p, this.account, this.tickSize);
+        const m = positionMetrics(p, this.account, this.tickSize, undefined, this.filters);
         ctx.save();
         const topProfit = Math.min(ye, yt);
         const botProfit = Math.max(ye, yt);
@@ -576,7 +581,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
           ctx.fillStyle = row.color;
           ctx.fillText(row.label, x1 + w + 11, row.y);
         }
-        const tag = `${p.side === "long" ? "LONG" : "SHORT"}   R:R ${m.rr.toFixed(2)}   Risk $${m.riskUsd.toFixed(2)}   Reward $${m.rewardUsd.toFixed(2)}   Qty ${m.qty.toPrecision(4)}`;
+        const tag = `${p.side === "long" ? "LONG" : "SHORT"}   R:R ${m.rr.toFixed(2)}   Risk $${m.riskUsd.toFixed(2)}   Reward $${m.rewardUsd.toFixed(2)}   Qty ${this.filters ? m.qty.toFixed(this.filters.qtyPrecision) : m.qty.toPrecision(4)}   net of fees`;
         const midY = (topProfit + botStop) / 2;
         const tw = ctx.measureText(tag).width;
         ctx.fillStyle = this.labelColor === "#E7E5E4" ? "rgba(22,20,19,0.92)" : "rgba(255,255,255,0.95)";
@@ -591,8 +596,8 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
         for (const ln of this.drawings.trends) drawTrend(ln, false);
         for (const ln of this.drawings.rays) drawRay(ln, false);
         for (const ln of this.drawings.arrows) drawTrend(ln, false, "arrow");
-        for (const fb of this.drawings.fibs) drawFib(fb, false, FIB_LEVELS as unknown as number[]);
-        for (const fb of this.drawings.fibexts) drawFib(fb, false, FIB_EXT_LEVELS as unknown as number[]);
+        for (const fb of this.drawings.fibs) drawFib(fb, false, fb.levels ?? (FIB_LEVELS as unknown as number[]));
+        for (const fb of this.drawings.fibexts) drawFib(fb, false, fb.levels ?? (FIB_EXT_LEVELS as unknown as number[]));
         for (const ch of this.drawings.channels) drawChannel(ch, false);
         for (const r of this.drawings.rects) drawRect(r, false);
         for (const m of this.drawings.measures) drawMeasure(m, false);
