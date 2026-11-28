@@ -149,9 +149,12 @@ async function desktop(browser) {
   ok("paper portfolio card reflects open paper position", { equity: eq });
 
   /* --- shot: markets home --- */
-  await click(page, '[data-testid="mk-tab-watch"]');
-  await page.evaluate(() => localStorage.removeItem("tv.paper"));
-  await page.waitForTimeout(1500);
+  await page.evaluate(() => { localStorage.removeItem("tv.paper"); localStorage.removeItem("tv.watchlist"); localStorage.setItem("tv.mkTab", JSON.stringify("watch")); });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForSelector('[data-testid="mk-row"]');
+  await waitPrices(page);
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="mk-spark"][data-ready="true"]').length >= 8, { timeout: 25000 });
+  await page.waitForTimeout(800);
   await page.screenshot({ path: `${OUT}/desktop-markets.png` });
 
   /* --- open chart from a row --- */
