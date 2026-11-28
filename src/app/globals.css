@@ -2025,3 +2025,33 @@ html.phone-fs .fib-editor, .app.phone-fs .fib-editor { bottom: 16px; }
 .pos-stats b { font-size: 13px; color: var(--ink); }
 .pos-stats b.up { color: #089981; }
 .pos-stats b.down { color: #F23645; }
+/* Chart menu: secondary controls grouped so the pill nav fits on one row. */
+.chart-menu {
+  left: auto;
+  right: 0;
+  width: 300px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 10px;
+}
+.chart-menu .menu { left: auto; right: 0; }
+.chart-menu .icon-btn { width: auto; min-width: 38px; padding: 0 10px; font-size: 12.5px; font-weight: 600; }
+.dot-on { width: 6px; height: 6px; border-radius: 50%; background: #089981; display: inline-block; }
+.tools-more-sep { grid-column: 1 / -1; height: 1px; background: var(--line-2); margin: 2px 4px; }
+@media (max-width: 1680px) and (min-width: 761px) {
+  .nav { gap: 6px; }
+  .nav .status .status-txt { display: none; }
+  .nav .status { padding: 0 6px; }
+  .nav > .menu-anchor > .pill-btn > svg:last-child { display: none; }
+}
+@media (max-width: 1439px) and (min-width: 761px) {
+  .nav .ind-pill .lbl { display: none; }
+  .nav .brand > span { display: none; }
+  .nav .seg button { padding-left: 9px; padding-right: 9px; }
+}
+@media (max-width: 1279px) and (min-width: 761px) {
+  /* Narrow desktop / tablet: wrap to a second row instead of pushing controls off-screen. */
+  .nav { flex-wrap: wrap; row-gap: 4px; border-radius: 28px; }
+}

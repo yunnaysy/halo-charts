@@ -29,6 +29,14 @@ const evClick = (page, sel) =>
 const wrapAttr = (page, name) => page.locator('[data-testid="chart-wrap"]').first().getAttribute(name);
 const ls = (page, key) => page.evaluate((k) => JSON.parse(localStorage.getItem(k) || "null"), key);
 
+async function openChartMenu(page) {
+  const open = await page.evaluate(() => !!document.querySelector("[data-testid='chart-menu-panel']"));
+  if (!open) {
+    await page.evaluate(() => document.querySelector("[data-testid='chart-menu']").click());
+    await page.waitForSelector("[data-testid='chart-menu-panel']", { timeout: 4000 });
+  }
+}
+
 async function plotBox(page) {
   return page.evaluate(() => {
     const r = document.querySelector('[data-testid="chart-canvas"]').getBoundingClientRect();
@@ -89,7 +97,13 @@ async function desktop(browser) {
   ok("migration dedupes legacy + catalog", { types });
   const navH = await page.evaluate(() => Math.round(document.querySelector("header.nav").getBoundingClientRect().height));
   if (navH > 70) throw new Error("toolbar too tall: " + navH);
-  ok("toolbar height", { navH });
+  const navFit = await page.evaluate(() => {
+    const n = document.querySelector("header.nav");
+    const off = [...n.querySelectorAll("button")].filter((b) => b.getBoundingClientRect().right > window.innerWidth + 1).map((b) => b.getAttribute("aria-label") || b.title);
+    return { sw: n.scrollWidth, cw: n.clientWidth, off };
+  });
+  if (navFit.off.length) throw new Error("toolbar buttons off-screen: " + JSON.stringify(navFit));
+  ok("toolbar height + fits 1440px", { navH, ...navFit });
   const panes0 = Number(await wrapAttr(page, "data-panes"));
   await openIndMenu(page);
   await evClick(page, "[data-testid='ind-add-ema']");
@@ -123,7 +137,9 @@ async function desktop(browser) {
   ok("indicator add / dedupe / params / cleanup", { panes0, panes1, panes2 });
 
   // ---- 2. historical overlay sync: pan left until older bars load ----
+  await openChartMenu(page);
   await evClick(page, "[data-testid='toggle-sr']");
+  await openChartMenu(page);
   await evClick(page, "[data-testid='toggle-patterns']");
   const v0 = Number(await wrapAttr(page, "data-version"));
   const box = await plotBox(page);
@@ -140,12 +156,15 @@ async function desktop(browser) {
   await page.waitForFunction((v) => Number(document.querySelector('[data-testid="chart-wrap"]').dataset.version) > v, v0, { timeout: 15000 });
   const v1 = Number(await wrapAttr(page, "data-version"));
   ok("older history loaded → single re-render pipeline ran", { v0, v1 });
+  await openChartMenu(page);
   await evClick(page, "[data-testid='toggle-sr']");
+  await openChartMenu(page);
   await evClick(page, "[data-testid='toggle-patterns']");
 
   // ---- 3. replay isolation ----
   await page.goto(`${BASE}/?symbol=BTCUSDT&tf=1m`, { waitUntil: "domcontentloaded" });
   await waitReady(page);
+  await openChartMenu(page);
   await evClick(page, "[data-testid='toggle-replay']");
   await page.waitForSelector("[data-testid='replay-bar']");
   if ((await wrapAttr(page, "data-replay")) !== "true") throw new Error("replay flag not set");

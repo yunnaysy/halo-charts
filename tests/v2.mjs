@@ -14,6 +14,14 @@ function attachLogs(page, label) {
   });
 }
 
+async function openChartMenu(page) {
+  const open = await page.evaluate(() => !!document.querySelector("[data-testid='chart-menu-panel']"));
+  if (!open) {
+    await page.evaluate(() => document.querySelector("[data-testid='chart-menu']").click());
+    await page.waitForSelector("[data-testid='chart-menu-panel']", { timeout: 4000 });
+  }
+}
+
 async function waitReady(page) {
   await page.waitForSelector('[data-testid="chart-wrap"][data-ready="true"]', { timeout: 30000 });
   await page.waitForTimeout(500);
@@ -223,6 +231,7 @@ async function runDesktop(browser) {
   results.push({ name: "desktop paper open/close/persist" });
 
   // chart type heikin
+  await openChartMenu(page);
   await evClick(page, "[data-testid='chart-type']");
   await page.waitForSelector("[data-testid='chart-type-menu']", { timeout: 4000 });
   const heikin = await page.evaluate(() => {
@@ -238,19 +247,24 @@ async function runDesktop(browser) {
   results.push({ name: "desktop heikin ashi" });
 
   // layout 2
+  await openChartMenu(page);
   await evClick(page, "[data-testid='layout-toggle']");
   await page.waitForSelector("[data-testid='chart-grid']", { timeout: 4000 });
   const cells = await page.locator(".chart-cell").count();
   if (cells < 2) throw new Error("multi-chart grid missing cells: " + cells);
   results.push({ name: "desktop multi-chart 2", cells });
+  await openChartMenu(page);
   await evClick(page, "[data-testid='layout-toggle']"); // 4
   await page.waitForTimeout(300);
+  await openChartMenu(page);
   await evClick(page, "[data-testid='layout-toggle']"); // back to 1
   await page.waitForTimeout(300);
 
   // save layout
+  await openChartMenu(page);
   await evClick(page, "[data-testid='layouts-menu']");
   await evClick(page, "[data-testid='save-layout']");
+  await openChartMenu(page);
   await evClick(page, "[data-testid='layouts-menu']");
   const saved = await page.locator("[data-testid='load-layout']").count();
   if (saved < 1) throw new Error("layout was not saved");

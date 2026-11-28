@@ -199,6 +199,7 @@ export default function TradingApp() {
     { id: string; name: string; at: number; snapshot: Record<string, unknown> }[]
   >([]);
   const [layoutMenu, setLayoutMenu] = useState(false);
+  const [chartMenu, setChartMenu] = useState(false);
   const exportRef = useRef<(() => void) | null>(null);
   // Undo/redo history is kept per symbol, so undo never applies one chart's drawings to another.
   const undoRef = useRef<Record<string, Drawings[]>>({});
@@ -803,7 +804,7 @@ export default function TradingApp() {
           </div>
         </div>
         <div className="menu-anchor">
-          <button className={`pill-btn ${indMenu ? "on" : ""}`} onClick={() => setIndMenu((v) => !v)}>
+          <button className={`pill-btn ind-pill ${indMenu ? "on" : ""}`} onClick={() => setIndMenu((v) => !v)} title="Indicators" aria-label={`Indicators (${activeIndCount} active)`} aria-expanded={indMenu}>
             <IconFx /> <span className="lbl">Indicators</span> <span className="count">{activeIndCount}</span> <IconChevron width={14} height={14} />
           </button>
           {indMenu && (
@@ -851,146 +852,169 @@ export default function TradingApp() {
                     {t.icon}
                   </button>
                 ))}
+                <span className="tools-more-sep" aria-hidden="true" />
+                <button type="button" className={`icon-btn ${magnet ? "on" : ""}`} onClick={() => setMagnet((v) => !v)} aria-label="Magnet to OHLC" title="Magnet to OHLC" data-testid="tool-magnet"><IconMagnet /></button>
+                <button type="button" className={`icon-btn ${drawingsLocked ? "on" : ""}`} onClick={() => setDrawingsLocked((v) => !v)} aria-label="Lock drawings" title="Lock drawings" data-testid="tool-lock"><IconLock /></button>
+                <button type="button" className={`icon-btn ${drawingsHidden ? "on" : ""}`} onClick={() => setDrawingsHidden((v) => !v)} aria-label="Hide drawings" title="Hide drawings" data-testid="tool-hide"><IconEye /></button>
+                <button type="button" className="icon-btn" onClick={() => exportRef.current?.()} aria-label="Save chart PNG" title="Save chart PNG" data-testid="tool-camera"><IconCamera /></button>
               </div>
             )}
           </div>
-          <button type="button" className={`icon-btn ${magnet ? "on" : ""}`} onClick={() => setMagnet((v) => !v)} aria-label="Magnet to OHLC" title="Magnet to OHLC" data-testid="tool-magnet"><IconMagnet /></button>
           <button type="button" className="icon-btn" onClick={undoDraw} disabled={!canUndo} aria-label="Undo" title="Undo (Ctrl+Z)" data-testid="tool-undo"><IconUndo /></button>
           <button type="button" className="icon-btn" onClick={redoDraw} disabled={!canRedo} aria-label="Redo" title="Redo (Ctrl+Shift+Z)" data-testid="tool-redo"><IconRedo /></button>
-          <button type="button" className={`icon-btn ${drawingsLocked ? "on" : ""}`} onClick={() => setDrawingsLocked((v) => !v)} aria-label="Lock drawings" title="Lock drawings" data-testid="tool-lock"><IconLock /></button>
-          <button type="button" className={`icon-btn ${drawingsHidden ? "on" : ""}`} onClick={() => setDrawingsHidden((v) => !v)} aria-label="Hide drawings" title="Hide drawings" data-testid="tool-hide"><IconEye /></button>
-          <button type="button" className="icon-btn" onClick={() => exportRef.current?.()} aria-label="Save chart PNG" title="Save chart PNG" data-testid="tool-camera"><IconCamera /></button>
         </div>
-        {compare ? (
-          <span className="chip on compare-chip">
-            <i style={{ background: COLORS.compare }} /> vs {compare}
-            <button onClick={() => setCompare(null)} aria-label="Remove compare">
-              <IconX width={13} height={13} />
-            </button>
-          </span>
-        ) : (
-          <button className="pill-btn" onClick={() => setSearch({ mode: "compare", query: "" })} title="Compare with another symbol">
-            <IconCompare /> <span className="lbl">Compare</span>
-          </button>
-        )}
         <div className="menu-anchor">
-          <button type="button" className={`pill-btn ${typeMenu ? "on" : ""}`} onClick={() => setTypeMenu((v) => !v)} data-testid="chart-type" title="Chart type and scale">
-            {CHART_TYPES.find((t) => t.id === chartType)?.label ?? "Type"} ▾
+          <button
+            type="button"
+            className={`pill-btn ${chartMenu ? "on" : ""}`}
+            onClick={() => setChartMenu((v) => !v)}
+            data-testid="chart-menu"
+            title="Chart type, compare, layouts, S/R, patterns, replay"
+            aria-haspopup="true"
+            aria-expanded={chartMenu}
+          >
+            <span className="lbl">Chart</span>
+            {(showSR || showPatterns || compare || replayIndex != null || layoutMode !== 1) && <span className="dot-on" aria-hidden="true" />}
+            <IconChevron width={14} height={14} />
           </button>
-          {typeMenu && (
-            <div className="type-menu glass" data-testid="chart-type-menu">
-              {CHART_TYPES.map((t) => (
-                <button key={t.id} type="button" className={chartType === t.id ? "on" : ""} onClick={() => { setChartType(t.id); setTypeMenu(false); }}>{t.label}</button>
-              ))}
-              <hr />
-              {(["normal", "log", "percent"] as ScaleMode[]).map((m) => (
-                <button key={m} type="button" className={scaleMode === m ? "on" : ""} onClick={() => { setScaleMode(m); setTypeMenu(false); }}>{m === "normal" ? "Linear" : m === "log" ? "Log" : "Percent"}</button>
-              ))}
-            </div>
-          )}
-        </div>
-        <button type="button" className={`icon-btn ${layoutMode !== 1 ? "on" : ""}`} title="Layout 1/2/4" data-testid="layout-toggle" onClick={() => setLayoutMode((n) => (n === 1 ? 2 : n === 2 ? 4 : 1))}>
-          <IconLayout />
-        </button>
-        <div className="menu-anchor">
-          <button type="button" className={`icon-btn ${layoutMenu ? "on" : ""}`} data-testid="layouts-menu" title="Saved layouts" onClick={() => setLayoutMenu((v) => !v)}>Ly</button>
-          {layoutMenu && (
+          {chartMenu && (
             <>
-              <div className="menu-scrim" onClick={() => setLayoutMenu(false)} />
-              <div className="menu glass" data-testid="layouts-panel">
-                <button
-                  type="button"
-                  data-testid="save-layout"
-                  onClick={() => {
-                    const rec = {
-                      id: crypto.randomUUID(),
-                      name: `${symbol} ${interval}`,
-                      at: Date.now(),
-                      snapshot: {
-                        symbol,
-                        interval,
-                        chartType,
-                        scaleMode,
-                        indicators,
-                        compare,
-                        drawingsMap,
-                        layoutMode,
-                        paneSymbols,
-                        magnet,
-                        showPatterns,
-                        showSR,
-                      },
-                    };
-                    setSavedLayouts((xs) => [...xs, rec]);
-                    setLayoutMenu(false);
-                    pushToast("Layout saved", rec.name);
-                  }}
-                >
-                  Save current layout
+              <div className="menu-scrim" onClick={() => { setChartMenu(false); setTypeMenu(false); setLayoutMenu(false); }} />
+              <div className="menu glass chart-menu" data-testid="chart-menu-panel">
+              {compare ? (
+                <span className="chip on compare-chip">
+                  <i style={{ background: COLORS.compare }} /> vs {compare}
+                  <button onClick={() => setCompare(null)} aria-label="Remove compare">
+                    <IconX width={13} height={13} />
+                  </button>
+                </span>
+              ) : (
+                <button className="pill-btn" onClick={() => setSearch({ mode: "compare", query: "" })} title="Compare with another symbol">
+                  <IconCompare /> <span className="lbl">Compare</span>
                 </button>
-                {savedLayouts.map((l) => (
-                  <div key={l.id} className="toggle-row">
-                    <button
-                      type="button"
-                      data-testid="load-layout"
-                      onClick={() => {
-                        const snap = l.snapshot as {
-                          symbol?: string;
-                          interval?: Interval;
-                          chartType?: ChartType;
-                          scaleMode?: ScaleMode;
-                          indicators?: unknown;
-                          extras?: unknown;
-                          compare?: string | null;
-                          drawingsMap?: typeof drawingsMap;
-                          layoutMode?: LayoutMode;
-                          paneSymbols?: string[];
-                          magnet?: boolean;
-                          showPatterns?: boolean;
-                          showSR?: boolean;
-                        };
-                        if (snap.symbol) setSymbol(snap.symbol);
-                        if (snap.interval) setIntervalTf(snap.interval);
-                        if (snap.chartType) setChartType(snap.chartType);
-                        if (snap.scaleMode) setScaleMode(snap.scaleMode);
-                        if (Array.isArray(snap.indicators)) setIndicators(dedupeIndicators(normalizeIndicatorItems(snap.indicators)));
-                        else if (snap.indicators || snap.extras) setIndicators(migrateIndicators(snap.indicators, snap.extras));
-                        if (snap.compare !== undefined) setCompare(snap.compare);
-                        if (snap.drawingsMap) setDrawingsMap(normalizeDrawingsMap(snap.drawingsMap));
-                        if (snap.layoutMode) setLayoutMode(snap.layoutMode);
-                        if (snap.paneSymbols) setPaneSymbols(snap.paneSymbols);
-                        if (typeof snap.magnet === "boolean") setMagnet(snap.magnet);
-                        if (typeof snap.showPatterns === "boolean") setShowPatterns(snap.showPatterns);
-                        if (typeof snap.showSR === "boolean") setShowSR(snap.showSR);
-                        setLayoutMenu(false);
-                        pushToast("Layout loaded", l.name);
-                      }}
-                    >
-                      {l.name}
-                    </button>
-                    <button type="button" aria-label="Delete layout" onClick={() => setSavedLayouts((xs) => xs.filter((x) => x.id !== l.id))}>
-                      ×
-                    </button>
+              )}
+              <div className="menu-anchor">
+                <button type="button" className={`pill-btn ${typeMenu ? "on" : ""}`} onClick={() => setTypeMenu((v) => !v)} data-testid="chart-type" title="Chart type and scale">
+                  {CHART_TYPES.find((t) => t.id === chartType)?.label ?? "Type"} ▾
+                </button>
+                {typeMenu && (
+                  <div className="type-menu glass" data-testid="chart-type-menu">
+                    {CHART_TYPES.map((t) => (
+                      <button key={t.id} type="button" className={chartType === t.id ? "on" : ""} onClick={() => { setChartType(t.id); setTypeMenu(false); }}>{t.label}</button>
+                    ))}
+                    <hr />
+                    {(["normal", "log", "percent"] as ScaleMode[]).map((m) => (
+                      <button key={m} type="button" className={scaleMode === m ? "on" : ""} onClick={() => { setScaleMode(m); setTypeMenu(false); }}>{m === "normal" ? "Linear" : m === "log" ? "Log" : "Percent"}</button>
+                    ))}
                   </div>
-                ))}
-                {!savedLayouts.length && <div className="empty small">No saved layouts yet.</div>}
+                )}
+              </div>
+              <button type="button" className={`icon-btn ${layoutMode !== 1 ? "on" : ""}`} title="Layout 1/2/4" aria-label={`Chart layout: ${layoutMode} chart${layoutMode > 1 ? "s" : ""}`} data-testid="layout-toggle" onClick={() => setLayoutMode((n) => (n === 1 ? 2 : n === 2 ? 4 : 1))}>
+                <IconLayout />
+              </button>
+              <div className="menu-anchor">
+                <button type="button" className={`icon-btn ${layoutMenu ? "on" : ""}`} data-testid="layouts-menu" title="Saved layouts" aria-label="Saved layouts" onClick={() => setLayoutMenu((v) => !v)}>Ly</button>
+                {layoutMenu && (
+                  <>
+                    <div className="menu-scrim" onClick={() => setLayoutMenu(false)} />
+                    <div className="menu glass" data-testid="layouts-panel">
+                      <button
+                        type="button"
+                        data-testid="save-layout"
+                        onClick={() => {
+                          const rec = {
+                            id: crypto.randomUUID(),
+                            name: `${symbol} ${interval}`,
+                            at: Date.now(),
+                            snapshot: {
+                              symbol,
+                              interval,
+                              chartType,
+                              scaleMode,
+                              indicators,
+                              compare,
+                              drawingsMap,
+                              layoutMode,
+                              paneSymbols,
+                              magnet,
+                              showPatterns,
+                              showSR,
+                            },
+                          };
+                          setSavedLayouts((xs) => [...xs, rec]);
+                          setLayoutMenu(false);
+                          pushToast("Layout saved", rec.name);
+                        }}
+                      >
+                        Save current layout
+                      </button>
+                      {savedLayouts.map((l) => (
+                        <div key={l.id} className="toggle-row">
+                          <button
+                            type="button"
+                            data-testid="load-layout"
+                            onClick={() => {
+                              const snap = l.snapshot as {
+                                symbol?: string;
+                                interval?: Interval;
+                                chartType?: ChartType;
+                                scaleMode?: ScaleMode;
+                                indicators?: unknown;
+                                extras?: unknown;
+                                compare?: string | null;
+                                drawingsMap?: typeof drawingsMap;
+                                layoutMode?: LayoutMode;
+                                paneSymbols?: string[];
+                                magnet?: boolean;
+                                showPatterns?: boolean;
+                                showSR?: boolean;
+                              };
+                              if (snap.symbol) setSymbol(snap.symbol);
+                              if (snap.interval) setIntervalTf(snap.interval);
+                              if (snap.chartType) setChartType(snap.chartType);
+                              if (snap.scaleMode) setScaleMode(snap.scaleMode);
+                              if (Array.isArray(snap.indicators)) setIndicators(dedupeIndicators(normalizeIndicatorItems(snap.indicators)));
+                              else if (snap.indicators || snap.extras) setIndicators(migrateIndicators(snap.indicators, snap.extras));
+                              if (snap.compare !== undefined) setCompare(snap.compare);
+                              if (snap.drawingsMap) setDrawingsMap(normalizeDrawingsMap(snap.drawingsMap));
+                              if (snap.layoutMode) setLayoutMode(snap.layoutMode);
+                              if (snap.paneSymbols) setPaneSymbols(snap.paneSymbols);
+                              if (typeof snap.magnet === "boolean") setMagnet(snap.magnet);
+                              if (typeof snap.showPatterns === "boolean") setShowPatterns(snap.showPatterns);
+                              if (typeof snap.showSR === "boolean") setShowSR(snap.showSR);
+                              setLayoutMenu(false);
+                              pushToast("Layout loaded", l.name);
+                            }}
+                          >
+                            {l.name}
+                          </button>
+                          <button type="button" aria-label="Delete layout" onClick={() => setSavedLayouts((xs) => xs.filter((x) => x.id !== l.id))}>
+                            ×
+                          </button>
+                        </div>
+                      ))}
+                      {!savedLayouts.length && <div className="empty small">No saved layouts yet.</div>}
+                    </div>
+                  </>
+                )}
+              </div>
+              <button type="button" className={`icon-btn ${showSR ? "on" : ""}`} onClick={() => setShowSR((v) => !v)} data-testid="toggle-sr" title="Auto support / resistance" aria-label="Auto support / resistance" aria-pressed={showSR}>S/R</button>
+              <button type="button" className={`icon-btn ${showPatterns ? "on" : ""}`} onClick={() => setShowPatterns((v) => !v)} data-testid="toggle-patterns" title="Candlestick patterns" aria-label="Candlestick patterns" aria-pressed={showPatterns}>Pat</button>
+              <button type="button" className={`icon-btn ${replayIndex != null ? "on" : ""}`} data-testid="toggle-replay" title="Bar replay" aria-label="Bar replay" aria-pressed={replayIndex != null} onClick={() => {
+                if (replayIndex == null) {
+                  if (seriesLen < 60) { pushToast("Replay unavailable", "Not enough bars loaded yet."); return; }
+                  setReplayIndex(Math.max(50, seriesLen - 150));
+                  setReplayPlaying(false);
+                }
+                else { setReplayIndex(null); setReplayPlaying(false); }
+              }}><IconPlay /></button>
               </div>
             </>
           )}
         </div>
-        <button type="button" className={`icon-btn ${showSR ? "on" : ""}`} onClick={() => setShowSR((v) => !v)} data-testid="toggle-sr" title="Auto support / resistance">S/R</button>
-        <button type="button" className={`icon-btn ${showPatterns ? "on" : ""}`} onClick={() => setShowPatterns((v) => !v)} data-testid="toggle-patterns" title="Candlestick patterns">Pat</button>
-        <button type="button" className={`icon-btn ${replayIndex != null ? "on" : ""}`} data-testid="toggle-replay" title="Bar replay" onClick={() => {
-          if (replayIndex == null) {
-            if (seriesLen < 60) { pushToast("Replay unavailable", "Not enough bars loaded yet."); return; }
-            setReplayIndex(Math.max(50, seriesLen - 150));
-            setReplayPlaying(false);
-          }
-          else { setReplayIndex(null); setReplayPlaying(false); }
-        }}><IconPlay /></button>
         <div className="nav-right">
-          <span className={`status ${status}`} title={`Feed: ${status}`}>
-            <i /> {status === "live" ? "Live" : status === "loading" ? "Loading" : status === "error" ? "Error" : "Reconnecting"}
+          <span className={`status ${status}`} title={`Feed: ${status}`} role="status" aria-label={`Feed ${status}`}>
+            <i /> <span className="status-txt">{status === "live" ? "Live" : status === "loading" ? "Loading" : status === "error" ? "Error" : "Reconnecting"}</span>
           </span>
           <button
             className={`icon-btn ${maximized && !phoneFs ? "on" : ""}`}
