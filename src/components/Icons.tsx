@@ -142,3 +142,28 @@ export const IconLock = (p: SVGProps<SVGSVGElement>) => (
 export const IconEye = (p: SVGProps<SVGSVGElement>) => (
   <svg {...base(p)}><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="2.5" /></svg>
 );
+
+export const IconMarkets = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}><rect x="3" y="3" width="7.5" height="7.5" rx="2" /><rect x="13.5" y="3" width="7.5" height="7.5" rx="2" /><rect x="3" y="13.5" width="7.5" height="7.5" rx="2" /><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2" /></svg>
+);
+export const IconChartNav = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}><path d="M3 20h18" /><path d="m5 15 4-5 4 3 6-8" /></svg>
+);
+export const IconStar = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}><path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.9 6.8 19.7l1-5.9L3.5 9.7l5.9-.8L12 3.5Z" /></svg>
+);
+export const IconStarFill = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base({ fill: "currentColor", ...p })}><path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.9 6.8 19.7l1-5.9L3.5 9.7l5.9-.8L12 3.5Z" /></svg>
+);
+export const IconTrendUp = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}><path d="m3 17 6-6 4 4 8-8" /><path d="M15 7h6v6" /></svg>
+);
+export const IconArrowUp = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}><path d="m6 14 6-6 6 6" /></svg>
+);
+export const IconArrowDown = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}><path d="m6 10 6 6 6-6" /></svg>
+);
+export const IconSidebar = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M15 4v16" /></svg>
+);

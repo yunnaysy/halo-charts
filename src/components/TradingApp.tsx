@@ -16,6 +16,8 @@ import {
   IconFx,
   IconHLine,
   IconList,
+  IconMarkets,
+  IconSidebar,
   IconMaximize,
   IconMoon,
   IconPlus,
@@ -130,7 +132,7 @@ function beep() {
   }
 }
 
-export default function TradingApp() {
+export default function TradingApp({ initialSymbol, onGoMarkets }: { initialSymbol?: string; onGoMarkets?: () => void } = {}) {
   const [ready, setReady] = useState(false);
   const [symbol, setSymbol] = useState("BTCUSDT");
   const [interval, setIntervalTf] = useState<Interval>("1h");
@@ -150,6 +152,7 @@ export default function TradingApp() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [indMenu, setIndMenu] = useState(false);
   const [sideOpen, setSideOpen] = useState(false);
+  const [sideCollapsed, setSideCollapsed] = useState(false);
   const [maximized, setMaximized] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [immersive, setImmersive] = useState(false);
@@ -218,7 +221,7 @@ export default function TradingApp() {
   /* ---------- hydrate from localStorage + URL ---------- */
   useEffect(() => {
     const url = new URLSearchParams(window.location.search);
-    const urlSym = url.get("symbol")?.toUpperCase();
+    const urlSym = initialSymbol?.toUpperCase() || url.get("symbol")?.toUpperCase();
     const urlTf = url.get("tf") as Interval | null;
     /* eslint-disable react-hooks/set-state-in-effect -- one-time hydration from browser-only storage */
     setSymbol(urlSym || load("tv.symbol", "BTCUSDT"));
@@ -231,6 +234,7 @@ export default function TradingApp() {
         : migrateIndicators(load<unknown>("tv.indicators", null), load<unknown>("tv.extras", [])),
     );
     setWatchlist(load("tv.watchlist", DEFAULT_WATCHLIST));
+    setSideCollapsed(load("tv.sideCollapsed", false));
     setAlerts(load("tv.alerts", []));
     setDrawingsMap(normalizeDrawingsMap(load("tv.drawings", {})));
     setChartType(load<ChartType>("tv.chartType", "candles"));
@@ -244,6 +248,7 @@ export default function TradingApp() {
     setSavedLayouts(load("tv.layouts", []));
     setReady(true);
     /* eslint-enable react-hooks/set-state-in-effect */
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once; AppShell remounts this component when the route symbol changes
   }, []);
 
   useEffect(() => {
@@ -264,11 +269,13 @@ export default function TradingApp() {
     save("tv.layoutMode", layoutMode);
     save("tv.paneSymbols", paneSymbols);
     save("tv.layouts", savedLayouts);
+    save("tv.sideCollapsed", sideCollapsed);
     const url = new URL(window.location.href);
     url.searchParams.set("symbol", symbol);
     url.searchParams.set("tf", interval);
+    url.hash = `#/chart/${symbol}`;
     window.history.replaceState(null, "", url);
-  }, [ready, symbol, interval, theme, indicators, watchlist, alerts, drawingsMap, chartType, scaleMode, paper, showPatterns, showSR, magnet, layoutMode, paneSymbols, savedLayouts]);
+  }, [ready, sideCollapsed, symbol, interval, theme, indicators, watchlist, alerts, drawingsMap, chartType, scaleMode, paper, showPatterns, showSR, magnet, layoutMode, paneSymbols, savedLayouts]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -768,6 +775,21 @@ export default function TradingApp() {
           <Logo />
           <span>Halo</span>
         </div>
+        {onGoMarkets && (
+          <div className="seg nav-screens" role="tablist" aria-label="Screens">
+            <button type="button" role="tab" aria-selected={false} onClick={onGoMarkets} data-testid="nav-markets" title="Markets & watchlist">
+              Markets
+            </button>
+            <button type="button" role="tab" aria-selected className="on" data-testid="nav-chart-on">
+              Chart
+            </button>
+          </div>
+        )}
+        {onGoMarkets && (
+          <button type="button" className="icon-btn nav-markets-icon" onClick={onGoMarkets} data-testid="nav-markets-icon" aria-label="Markets & watchlist" title="Markets & watchlist">
+            <IconMarkets />
+          </button>
+        )}
         <span className="nav-sep" />
         <button className="symbol-btn" onClick={() => setSearch({ mode: "symbol", query: "" })} title="Search symbol ( / )">
           <span className="coin sm">{base.slice(0, 1)}</span>
@@ -1049,7 +1071,7 @@ export default function TradingApp() {
         </div>
       </header>
 
-      <main className="body">
+      <main className={`body${sideCollapsed ? " side-collapsed" : ""}`}>
         {/* ---------- chart ---------- */}
         <section className="chart-card glass">
           <div className="chart-head">
@@ -1073,6 +1095,9 @@ export default function TradingApp() {
                 <small>24h Vol ({quote})</small>
                 {ticker ? ticker.quoteVolume.toLocaleString("en-US", { maximumFractionDigits: 0 }) : "—"}
               </span>
+              <button className={`icon-btn side-collapse-btn ${sideCollapsed ? "" : "on"}`} onClick={() => setSideCollapsed((v) => !v)} aria-label={sideCollapsed ? "Show watchlist panel" : "Hide watchlist panel"} aria-pressed={!sideCollapsed} title={sideCollapsed ? "Show watchlist panel" : "Hide watchlist panel"} data-testid="side-collapse">
+                <IconSidebar />
+              </button>
             </div>
           </div>
           <div className="chart-body">
@@ -1273,6 +1298,11 @@ export default function TradingApp() {
           <>
           <div className="side-head">
             <h3>Watchlist</h3>
+            {onGoMarkets && (
+              <button className="icon-btn" onClick={onGoMarkets} aria-label="Open Markets" title="Open Markets" data-testid="side-markets">
+                <IconMarkets />
+              </button>
+            )}
             <button className="icon-btn" onClick={() => setSearch({ mode: "watchlist", query: "" })} aria-label="Add symbol" title="Add symbol">
               <IconPlus />
             </button>

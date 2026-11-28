@@ -1,5 +1,5 @@
-import TradingApp from "@/components/TradingApp";
+import AppShell from "@/components/AppShell";
 
 export default function Home() {
-  return <TradingApp />;
+  return <AppShell />;
 }

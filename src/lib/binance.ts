@@ -312,3 +312,83 @@ export function floorToStep(qty: number, step: number): number {
   const d = stepDecimals(step);
   return Number((Math.floor(qty / step + 1e-9) * step).toFixed(d));
 }
+
+/* ---------------- Markets screen helpers ---------------- */
+
+const rowToTicker = (r: { symbol: string; lastPrice: string; openPrice: string; highPrice: string; lowPrice: string; quoteVolume: string }): Ticker => {
+  const last = +r.lastPrice;
+  const open = +r.openPrice;
+  return {
+    symbol: r.symbol,
+    last,
+    open,
+    high: +r.highPrice,
+    low: +r.lowPrice,
+    quoteVolume: +r.quoteVolume,
+    changePct: open ? ((last - open) / open) * 100 : 0,
+  };
+};
+
+/** 24h stats for every actively traded USDT pair (one REST call, public, no key). */
+export async function fetchAllUsdtTickers(signal?: AbortSignal): Promise<Ticker[]> {
+  const rows = await getJSON<
+    Array<{ symbol: string; lastPrice: string; openPrice: string; highPrice: string; lowPrice: string; quoteVolume: string; count: number }>
+  >("/api/v3/ticker/24hr?type=MINI", signal);
+  return rows
+    .filter((r) => r.symbol.endsWith("USDT") && r.symbol.length > 4 && r.count > 0 && +r.quoteVolume > 0 && +r.lastPrice > 0)
+    .map(rowToTicker);
+}
+
+/** Parse one `<symbol>@miniTicker` combined-stream frame. */
+export function parseMiniTickerMsg(m: unknown): Ticker | null {
+  const d = (m as { data?: { s: string; c: string; o: string; h: string; l: string; q: string } })?.data;
+  if (!d || !d.s) return null;
+  const last = +d.c;
+  const open = +d.o;
+  return { symbol: d.s, last, open, high: +d.h, low: +d.l, quoteVolume: +d.q, changePct: open ? ((last - open) / open) * 100 : 0 };
+}
+
+const sparkCache = new Map<string, { at: number; closes: number[] }>();
+const sparkInflight = new Map<string, Promise<number[]>>();
+const sparkQueue: Array<() => void> = [];
+let sparkActive = 0;
+const SPARK_TTL = 5 * 60 * 1000;
+
+function pumpSpark() {
+  while (sparkActive < 5 && sparkQueue.length) {
+    sparkActive++;
+    sparkQueue.shift()!();
+  }
+}
+
+export function cachedSparkline(symbol: string): number[] | null {
+  const hit = sparkCache.get(symbol);
+  return hit && Date.now() - hit.at < SPARK_TTL ? hit.closes : null;
+}
+
+/** Last 24h of 15m closes for a mini chart. Cached, de-duplicated, max 5 requests in flight. */
+export function fetchSparkline(symbol: string): Promise<number[]> {
+  const hit = cachedSparkline(symbol);
+  if (hit) return Promise.resolve(hit);
+  const pending = sparkInflight.get(symbol);
+  if (pending) return pending;
+  const job = new Promise<number[]>((resolve, reject) => {
+    sparkQueue.push(() => {
+      getJSON<RawKline[]>(`/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=15m&limit=96`)
+        .then((raw) => {
+          const closes = raw.map((k) => +k[4]);
+          sparkCache.set(symbol, { at: Date.now(), closes });
+          resolve(closes);
+        })
+        .catch(reject)
+        .finally(() => {
+          sparkActive--;
+          sparkInflight.delete(symbol);
+          pumpSpark();
+        });
+    });
+    pumpSpark();
+  });
+  sparkInflight.set(symbol, job);
+  return job;
+}

@@ -11,6 +11,8 @@ interface Props {
   initialQuery: string;
   onSelect: (symbol: string) => void;
   onClose: () => void;
+  /** Quote filter chip selected on open (default: All). */
+  defaultQuote?: string;
 }
 
 const QUOTE_FILTERS = ["All", "USDT", "USDC", "FDUSD", "BTC", "ETH", "BNB"];
@@ -20,9 +22,9 @@ const qrank = (q: string) => {
   return i < 0 ? 99 : i;
 };
 
-export default function SymbolSearch({ title, initialQuery, onSelect, onClose }: Props) {
+export default function SymbolSearch({ title, initialQuery, onSelect, onClose, defaultQuote = "All" }: Props) {
   const [query, setQuery] = useState(initialQuery);
-  const [quote, setQuote] = useState("All");
+  const [quote, setQuote] = useState(defaultQuote);
   const [symbols, setSymbols] = useState<SymbolInfo[] | null>(null);
   const [error, setError] = useState(false);
   const [active, setActive] = useState(0);
