@@ -2185,7 +2185,7 @@ html.phone-fs .fib-editor, .app.phone-fs .fib-editor { bottom: 16px; }
   .mk-body { display: flex; flex-direction: column; flex: none; min-height: auto; gap: 10px; }
   .mk-side { order: -1; flex-direction: row; overflow: visible; }
   .mk-side .mk-card { flex: 1 1 0; padding: 14px 16px; min-width: 0; }
-  .mk-pulse, .mk-hint, .mk-cta { display: none; }
+  .mk-pulse, .mk-hint { display: none; }
   .mk-portfolio .mk-card-title { margin-bottom: 6px; }
   .mk-equity { margin-bottom: 10px; grid-auto-flow: column; align-items: baseline; justify-content: space-between; }
   .mk-equity b { font-size: 24px; }
@@ -2251,7 +2251,7 @@ html.phone-fs .fib-editor, .app.phone-fs .fib-editor { bottom: 16px; }
   .mk-row { min-height: 60px; }
   .mk-equity { margin-bottom: 6px; }
   .mk-side .mk-card { padding: 10px 16px; }
-  .mk-side .mk-card-title { display: none; }
+  .mk-pulse .mk-card-title { display: none; }
   .toasts { bottom: calc(60px + env(safe-area-inset-bottom)); }
 }
 /* chart view on small screens: keep the screen switch reachable but tiny */
@@ -2292,4 +2292,157 @@ html.phone-fs .fib-editor, .app.phone-fs .fib-editor { bottom: 16px; }
 @media (min-width: 600px) and (max-width: 900px), (min-width: 600px) and (max-height: 500px) {
   .mk-row { grid-template-columns: minmax(0, 1fr) 150px 110px 56px; column-gap: 16px; }
   .mk-last, .mk-chg { justify-self: end; }
+}
+
+/* =====================================================================
+   Paper portfolio view + Markets card / nav updates
+   ===================================================================== */
+.mk-port-actions { display: flex; gap: 8px; margin-top: 14px; }
+.mk-port-actions .mk-cta { margin-top: 0; flex: 1; }
+.mk-cta-chart { height: 44px; flex: 1; justify-content: center; background: var(--hover); }
+.nav-portfolio-icon { display: none; }
+.mk-nav-seg button { min-width: 72px; }
+
+/* keep the Paper portfolio title visible on short (landscape) screens —
+   it was hidden with other card titles, so the strip just looked like a balance */
+@media (max-height: 500px) {
+  .mk-portfolio .mk-card-title { display: flex !important; margin: 0 12px 0 0; flex: none; }
+  .mk-portfolio .mk-card-title .mk-badge { display: none; }
+  .mk-portfolio .mk-card-title span { font-size: 13px; }
+  .mk-port-actions { margin-top: 0; flex: none; }
+  .mk-port-actions .mk-cta-chart { display: none; }
+  .mk-port-actions .mk-cta { height: 36px; width: auto; flex: none; padding: 0 14px; font-size: 12.5px; }
+}
+
+@media (max-width: 900px), (max-height: 500px) {
+  /* "Open chart" stays on desktop; on phones the card itself opens Portfolio */
+  .mk-pulse, .mk-hint { display: none; }
+  .mk-cta-chart { display: none; }
+  .mk-port-actions { margin-top: 10px; }
+  .mk-portfolio { cursor: pointer; }
+  .mk-bnav button { font-size: 10.5px; padding: 0 2px; }
+  .mk-bnav button span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+}
+
+/* 1280–1439 is already tight; keep Portfolio in the side panel there.
+   Show the icon when the nav wraps (≤1279) and when there's room (1440–1679). */
+@media (max-width: 1279px) and (min-width: 761px) {
+  .nav .nav-portfolio-icon { display: inline-grid; }
+}
+@media (max-width: 1679px) and (min-width: 1440px) {
+  .nav .nav-portfolio-icon { display: inline-grid; }
+}
+@media (max-width: 760px) {
+  .nav:not(.mk-nav) .nav-portfolio-icon { display: inline-grid; order: -1; width: 40px; height: 40px; background: var(--hover); }
+}
+
+/* ---- Portfolio page ---- */
+.pf-app .up, .pf-app b.up, .pf-app span.up, .pf-app td.up { color: var(--up); }
+.pf-app .down, .pf-app b.down, .pf-app span.down, .pf-app td.down { color: var(--down); }
+.pf-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding-bottom: 8px; }
+.pf-hero-nums { display: grid; grid-template-columns: auto 1fr; gap: 28px; align-items: end; }
+.pf-hero .mk-equity { margin-bottom: 0; }
+.pf-hero-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.pf-hero-grid span, .pf-stats-grid span { display: grid; gap: 3px; min-width: 0; }
+.pf-hero-grid small, .pf-stats-grid small, .pf-muted { color: var(--muted); font-size: 11.5px; font-weight: 550; }
+.pf-hero-grid b, .pf-stats-grid b { font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.pf-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; align-items: start; }
+.pf-side { display: flex; flex-direction: column; gap: 14px; }
+.pf-empty { text-align: left; padding: 28px 28px 24px; }
+.pf-empty h2 { margin: 0 0 8px; font-size: 20px; letter-spacing: -0.02em; }
+.pf-empty p { margin: 0 0 18px; color: var(--ink-2); font-size: 14px; line-height: 1.55; max-width: 62ch; }
+.pf-empty .cta { display: inline-flex; align-items: center; gap: 8px; height: 44px; }
+.pf-muted { margin: 0; padding: 8px 2px 4px; line-height: 1.45; }
+.pf-table-wrap { overflow-x: auto; margin: 0 -6px; }
+.pf-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.pf-table th { text-align: left; font-size: 11.5px; font-weight: 600; color: var(--muted); padding: 6px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.pf-table td { padding: 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.pf-table tr:last-child td { border-bottom: 0; }
+.pf-table .num { text-align: right; }
+.pf-table tbody tr.pf-pos { cursor: pointer; }
+.pf-table tbody tr.pf-pos:hover, .pf-table tbody tr.pf-pos:focus-visible { background: var(--hover); outline: none; }
+.pf-sym { display: inline-flex; align-items: center; gap: 8px; }
+.pf-sym small, .pf-quote { color: var(--muted); font-weight: 500; }
+.pf-side { display: inline-flex; } /* conflict - pf-side is also the aside */
+.pf-table .pf-side, span.pf-side { display: inline-flex; align-items: center; justify-content: center; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; background: var(--hover); }
+span.pf-side.long, .pf-table .pf-side.long { color: var(--up); background: color-mix(in srgb, var(--up) 12%, transparent); }
+span.pf-side.short, .pf-table .pf-side.short { color: var(--down); background: color-mix(in srgb, var(--down) 12%, transparent); }
+.pf-close { height: 36px; padding: 0 12px; background: var(--hover); }
+.pf-close:hover { color: var(--down); }
+.pf-row-act { text-align: right; width: 1%; }
+.pf-reason { color: var(--ink-2); font-size: 12.5px; }
+.pf-donut { position: relative; width: 148px; height: 148px; margin: 4px auto 10px; }
+.pf-donut svg { width: 100%; height: 100%; }
+.pf-donut-track { fill: none; stroke: var(--line); stroke-width: 14; }
+.pf-donut-center { position: absolute; inset: 28%; display: grid; place-items: center; align-content: center; text-align: center; gap: 2px; }
+.pf-donut-center small { color: var(--muted); font-size: 10.5px; font-weight: 550; }
+.pf-donut-center b { font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.pf-legend { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.pf-legend li { display: grid; grid-template-columns: 8px 1fr auto auto; gap: 8px; align-items: center; font-size: 12.5px; }
+.pf-legend i { width: 8px; height: 8px; border-radius: 99px; }
+.pf-legend small { color: var(--muted); }
+.pf-curve { height: 112px; display: grid; }
+.pf-curve svg { width: 100%; height: 96px; }
+.pf-curve path.up { stroke: var(--up); }
+.pf-curve path.down { stroke: var(--down); }
+.pf-curve-range { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pf-stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 12px; }
+.pf-reset-card { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.pf-reset-card p { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); line-height: 1.45; max-width: 62ch; }
+.pf-reset { height: 40px; color: var(--down); background: color-mix(in srgb, var(--down) 8%, transparent); flex: none; }
+.pf-confirm { padding: 24px; max-width: 420px; }
+.pf-confirm h2 { margin: 0 0 8px; font-size: 18px; }
+.pf-confirm p { margin: 0 0 18px; color: var(--ink-2); font-size: 14px; line-height: 1.5; }
+.pf-confirm-acts { display: flex; justify-content: flex-end; gap: 8px; }
+.pf-reset-go { height: 40px; background: var(--down); color: #fff; }
+
+@media (max-width: 1100px) {
+  .pf-grid { grid-template-columns: 1fr; }
+  .pf-hero-nums { grid-template-columns: 1fr; gap: 16px; }
+  .pf-hero-grid { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 900px), (max-height: 500px) {
+  .pf-app { height: 100dvh; overflow-y: auto; padding-bottom: calc(86px + env(safe-area-inset-bottom)); }
+  .pf-body { overflow: visible; flex: none; }
+  .pf-table { font-size: 12.5px; }
+  .pf-table th, .pf-table td { padding: 10px 8px; }
+  .pf-close { height: 40px; min-width: 72px; }
+  .pf-reset-card { flex-direction: column; align-items: stretch; }
+  .pf-reset { height: 44px; }
+}
+@media (max-width: 700px) {
+  /* stack open-position rows as cards on narrow phones */
+  [data-testid="pf-open-table"] thead { display: none; }
+  .pf-table[data-testid="pf-open-table"] tbody tr {
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+    grid-template-areas: "sym side act" "qty entry act" "mark pnl r";
+    gap: 4px 10px;
+    padding: 10px 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  .pf-table[data-testid="pf-open-table"] td { border: 0; padding: 0; text-align: left; }
+  .pf-table[data-testid="pf-open-table"] td:nth-child(1) { grid-area: sym; }
+  .pf-table[data-testid="pf-open-table"] td:nth-child(2) { grid-area: side; justify-self: end; }
+  .pf-table[data-testid="pf-open-table"] td:nth-child(3) { grid-area: qty; }
+  .pf-table[data-testid="pf-open-table"] td:nth-child(4) { grid-area: entry; }
+  .pf-table[data-testid="pf-open-table"] td:nth-child(5) { grid-area: mark; }
+  .pf-table[data-testid="pf-open-table"] td:nth-child(6) { grid-area: pnl; }
+  .pf-table[data-testid="pf-open-table"] td:nth-child(7) { grid-area: r; }
+  .pf-table[data-testid="pf-open-table"] td:nth-child(8) { grid-area: act; }
+  .pf-table[data-testid="pf-open-table"] td.num { text-align: left; }
+}
+@media (max-height: 500px) {
+  .pf-app { padding-bottom: calc(62px + env(safe-area-inset-bottom)); }
+  .pf-hero-nums { grid-template-columns: auto 1fr; gap: 20px; align-items: center; }
+  .pf-hero-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .pf-grid { grid-template-columns: 1fr; }
+  .mk-equity b { font-size: 26px; }
+}
+
+/* fix earlier typo: .pf-side was overwritten. Restore aside layout. */
+aside.pf-side { display: flex; flex-direction: column; gap: 14px; }
+@media (max-height: 500px) {
+  aside.pf-side { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  aside.pf-side .pf-stats { grid-column: 1 / -1; }
 }

@@ -17,6 +17,7 @@ import {
   IconHLine,
   IconList,
   IconMarkets,
+  IconPortfolio,
   IconSidebar,
   IconMaximize,
   IconMoon,
@@ -132,7 +133,7 @@ function beep() {
   }
 }
 
-export default function TradingApp({ initialSymbol, onGoMarkets }: { initialSymbol?: string; onGoMarkets?: () => void } = {}) {
+export default function TradingApp({ initialSymbol, onGoMarkets, onGoPortfolio }: { initialSymbol?: string; onGoMarkets?: () => void; onGoPortfolio?: () => void } = {}) {
   const [ready, setReady] = useState(false);
   const [symbol, setSymbol] = useState("BTCUSDT");
   const [interval, setIntervalTf] = useState<Interval>("1h");
@@ -780,6 +781,9 @@ export default function TradingApp({ initialSymbol, onGoMarkets }: { initialSymb
             <button type="button" role="tab" aria-selected={false} onClick={onGoMarkets} data-testid="nav-markets" title="Markets & watchlist">
               Markets
             </button>
+            <button type="button" role="tab" aria-selected={false} onClick={onGoPortfolio} data-testid="nav-portfolio" title="Paper portfolio">
+              Portfolio
+            </button>
             <button type="button" role="tab" aria-selected className="on" data-testid="nav-chart-on">
               Chart
             </button>
@@ -788,6 +792,11 @@ export default function TradingApp({ initialSymbol, onGoMarkets }: { initialSymb
         {onGoMarkets && (
           <button type="button" className="icon-btn nav-markets-icon" onClick={onGoMarkets} data-testid="nav-markets-icon" aria-label="Markets & watchlist" title="Markets & watchlist">
             <IconMarkets />
+          </button>
+        )}
+        {onGoPortfolio && (
+          <button type="button" className="icon-btn nav-portfolio-icon" onClick={onGoPortfolio} data-testid="nav-portfolio-icon" aria-label="Paper portfolio" title="Paper portfolio">
+            <IconPortfolio />
           </button>
         )}
         <span className="nav-sep" />
@@ -1301,6 +1310,11 @@ export default function TradingApp({ initialSymbol, onGoMarkets }: { initialSymb
             {onGoMarkets && (
               <button className="icon-btn" onClick={onGoMarkets} aria-label="Open Markets" title="Open Markets" data-testid="side-markets">
                 <IconMarkets />
+              </button>
+            )}
+            {onGoPortfolio && (
+              <button className="icon-btn" onClick={onGoPortfolio} aria-label="Open portfolio" title="Open portfolio" data-testid="side-portfolio">
+                <IconPortfolio />
               </button>
             )}
             <button className="icon-btn" onClick={() => setSearch({ mode: "watchlist", query: "" })} aria-label="Add symbol" title="Add symbol">

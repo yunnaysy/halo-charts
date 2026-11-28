@@ -9,6 +9,7 @@ import {
   IconMarkets,
   IconMoon,
   IconPlus,
+  IconPortfolio,
   IconSearch,
   IconStar,
   IconStarFill,
@@ -87,7 +88,7 @@ function Sparkline({ symbol, last, up }: { symbol: string; last?: number; up: bo
   );
 }
 
-export default function MarketsHome({ onOpenChart }: { onOpenChart: (symbol?: string) => void }) {
+export default function MarketsHome({ onOpenChart, onGoPortfolio }: { onOpenChart: (symbol?: string) => void; onGoPortfolio: () => void }) {
   const [theme, setTheme] = useState<Theme>(() => load<Theme>("tv.theme", "light"));
   const [watchlist, setWatchlist] = useState<string[]>(() => normalizeWatchlist(load<unknown>("tv.watchlist", null)));
   const [tab, setTab] = useState<Tab>(() => {
@@ -258,6 +259,9 @@ export default function MarketsHome({ onOpenChart }: { onOpenChart: (symbol?: st
           <button type="button" role="tab" aria-selected className="on" data-testid="nav-markets-on">
             Markets
           </button>
+          <button type="button" role="tab" aria-selected={false} onClick={onGoPortfolio} data-testid="nav-portfolio">
+            Portfolio
+          </button>
           <button type="button" role="tab" aria-selected={false} onClick={() => onOpenChart()} data-testid="nav-chart">
             Chart
           </button>
@@ -282,7 +286,20 @@ export default function MarketsHome({ onOpenChart }: { onOpenChart: (symbol?: st
       <main className="mk-body">
         {/* ---------- side cards ---------- */}
         <aside className="mk-side">
-          <section className="mk-card glass mk-portfolio" data-testid="mk-portfolio" aria-label="Paper portfolio">
+          <section
+            className="mk-card glass mk-portfolio"
+            data-testid="mk-portfolio"
+            aria-label="Paper portfolio"
+            role="link"
+            tabIndex={0}
+            onClick={onGoPortfolio}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onGoPortfolio();
+              }
+            }}
+          >
             <div className="mk-card-title">
               <span>Paper portfolio</span>
               <span className="mk-badge">Simulation</span>
@@ -305,10 +322,15 @@ export default function MarketsHome({ onOpenChart }: { onOpenChart: (symbol?: st
                 <b>{pf.n}</b>
               </span>
             </div>
-            {pf.n === 0 && <p className="mk-hint">No open paper positions. Open a long or short from any chart.</p>}
-            <button type="button" className="cta mk-cta" onClick={() => onOpenChart()} data-testid="mk-open-chart">
-              <IconChartNav width={16} height={16} /> Open chart
-            </button>
+            {pf.n === 0 && <p className="mk-hint">No open paper positions. Open a long or short from any chart, then open Portfolio to manage them.</p>}
+            <div className="mk-port-actions" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+              <button type="button" className="cta mk-cta" onClick={onGoPortfolio} data-testid="mk-view-portfolio">
+                <IconPortfolio width={16} height={16} /> View portfolio
+              </button>
+              <button type="button" className="pill-btn mk-cta-chart" onClick={() => onOpenChart()} data-testid="mk-open-chart">
+                <IconChartNav width={16} height={16} /> Open chart
+              </button>
+            </div>
           </section>
           <section className="mk-card glass mk-pulse" aria-label="Market pulse">
             <div className="mk-card-title">
@@ -505,7 +527,7 @@ export default function MarketsHome({ onOpenChart }: { onOpenChart: (symbol?: st
       <nav className="mk-bnav glass" aria-label="Main">
         <button type="button" className={tab === "watch" ? "on" : ""} onClick={() => goTab("watch")} data-testid="mk-bnav-watch" aria-current={tab === "watch" ? "page" : undefined}>
           <IconStar width={20} height={20} />
-          <span>Watchlist</span>
+          <span>Watch</span>
         </button>
         <button type="button" className={tab === "movers" ? "on" : ""} onClick={() => goTab("movers")} data-testid="mk-bnav-movers" aria-current={tab === "movers" ? "page" : undefined}>
           <IconTrendUp width={20} height={20} />
@@ -514,6 +536,10 @@ export default function MarketsHome({ onOpenChart }: { onOpenChart: (symbol?: st
         <button type="button" className={tab === "all" ? "on" : ""} onClick={() => goTab("all")} data-testid="mk-bnav-all" aria-current={tab === "all" ? "page" : undefined}>
           <IconMarkets width={20} height={20} />
           <span>Markets</span>
+        </button>
+        <button type="button" onClick={onGoPortfolio} data-testid="mk-bnav-portfolio">
+          <IconPortfolio width={20} height={20} />
+          <span>Paper</span>
         </button>
         <button type="button" onClick={() => onOpenChart()} data-testid="mk-bnav-chart">
           <IconChartNav width={20} height={20} />

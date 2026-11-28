@@ -53,6 +53,10 @@ export interface PaperTrade {
   reason: "sl" | "tp" | "manual";
   openedAt: number;
   closedAt: number;
+  /** Stop in force when the trade was closed, if any. */
+  sl?: number;
+  /** Fee-aware initial risk in account currency, if a stop was set. */
+  riskUsd?: number;
 }
 
 export interface PaperState {
@@ -207,6 +211,10 @@ export function closePaper(
   const fees = feeOf(pos.entry, pos.qty, fr) + feeOf(exit, pos.qty, fr);
   const pnl = gross - fees;
   const notional = pos.entry * pos.qty;
+  const riskUsd =
+    pos.sl && pos.sl > 0
+      ? Math.abs(pos.entry - pos.sl) * pos.qty + feeOf(pos.entry, pos.qty, fr) + feeOf(pos.sl, pos.qty, fr)
+      : undefined;
   const trade: PaperTrade = {
     id: pos.id,
     symbol: pos.symbol,
@@ -221,6 +229,8 @@ export function closePaper(
     reason,
     openedAt: pos.openedAt,
     closedAt: Date.now(),
+    sl: pos.sl,
+    riskUsd,
   };
   return {
     account: { ...state.account, balance: state.account.balance + pnl },
@@ -288,4 +298,17 @@ export function fromDrawing(
     note: "from drawing",
     feePct: account.feePct,
   };
+}
+
+
+/** Fee-aware initial risk of an open position, or undefined when no stop is set. */
+export function riskUsdOf(p: PaperPosition): number | undefined {
+  if (!(p.sl && p.sl > 0 && p.qty > 0)) return undefined;
+  const fr = p.feePct ?? 0;
+  return Math.abs(p.entry - p.sl) * p.qty + feeOf(p.entry, p.qty, fr) + feeOf(p.sl, p.qty, fr);
+}
+
+export function rMultiple(net: number, riskUsd?: number): number | undefined {
+  if (!(riskUsd && riskUsd > 0 && Number.isFinite(net))) return undefined;
+  return net / riskUsd;
 }

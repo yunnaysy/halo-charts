@@ -167,3 +167,11 @@ export const IconArrowDown = (p: SVGProps<SVGSVGElement>) => (
 export const IconSidebar = (p: SVGProps<SVGSVGElement>) => (
   <svg {...base(p)}><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M15 4v16" /></svg>
 );
+
+export const IconPortfolio = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}>
+    <rect x="3" y="8" width="18" height="12" rx="2.5" />
+    <path d="M8 8V6.2A3.2 3.2 0 0 1 11.2 3h1.6A3.2 3.2 0 0 1 16 6.2V8" />
+    <path d="M3 13h18" />
+  </svg>
+);
